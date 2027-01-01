@@ -161,7 +161,7 @@ function sseOpen(req, res) {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-store",
     connection: "keep-alive",
-    ...(res.kitCors ? { "access-control-allow-origin": res.kitCors, vary: "Origin" } : {}),
+    ...corsOf(res),
   });
   res.socket?.setNoDelay(true);
   res.write("retry: 1000\n\n");
@@ -900,9 +900,47 @@ function siteIndex(res) {
 <h1 style="font-size:1.4rem">Pages</h1><ul style="padding-left:1.1rem">${list.map((x) => `<li style="margin:.4rem 0"><a href="${x.path}">${esc(x.title || x.name)}</a> <small style="color:#666">${esc((x.updated_at || "").slice(0, 16).replace("T", " "))}${x.owner ? " · " + esc(x.owner) : ""}</small></li>`).join("")}</ul></body>`);
 }
 
+const TOWER_PORT = Number(process.env.TOWER_PORT || 7788);
+const HOME_NET = /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/;
+const LOOPBACK = /^(127\.0\.0\.1|localhost)$/;
+function hostOk(host) {
+  const m = /^([A-Za-z0-9.\-]+)(?::(\d{1,5}))?$/.exec(host);
+  if (!m) return false;
+  return (LOOPBACK.test(m[1]) && Number(m[2]) === PORT) || HOME_NET.test(m[1]);
+}
+function originOk(origin, host) {
+  if (origin === "http://" + host) return true;
+  const m = /^http:\/\/([A-Za-z0-9.\-]+)(?::(\d{1,5}))?$/.exec(origin);
+  if (!m) return false;
+  if (LOOPBACK.test(m[1])) return Number(m[2]) === PORT || Number(m[2]) === TOWER_PORT;
+  return HOME_NET.test(m[1]);
+}
+const refusedSeen = new Map();
+function otherSite(req, res, p) {
+  const host = String(req.headers.host || ""), origin = String(req.headers.origin || "");
+  const sfs = String(req.headers["sec-fetch-site"] || ""), mode = String(req.headers["sec-fetch-mode"] || "");
+  let why = "";
+  if (!hostOk(host)) why = "unknown host";
+  else if (origin && !originOk(origin, host)) why = "other website";
+  else if (sfs === "cross-site" && !origin && !(/^(nested-)?navigate$/.test(mode) && (req.method === "GET" || req.method === "HEAD"))) why = "other website";
+  if (!why) { res.corsOrigin = origin || ""; return false; }
+  const k = why + "|" + origin + "|" + p, r = refusedSeen.get(k) || { at: 0, n: 0 };
+  r.n++;
+  if (Date.now() - r.at > 60000) {
+    log("refused_other_site", { why, method: req.method, path: p.slice(0, 120), origin: origin.slice(0, 120), host: host.slice(0, 120), fetch_site: sfs, fetch_mode: mode, times: r.n, ua: String(req.headers["user-agent"] || "").slice(0, 120) });
+    r.at = Date.now(); r.n = 0;
+  }
+  refusedSeen.set(k, r);
+  if (refusedSeen.size > 500) refusedSeen.clear();
+  res.writeHead(403, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+  res.end("forbidden: " + why + "\n");
+  return true;
+}
+const corsOf = (res) => (res.corsOrigin ? { "access-control-allow-origin": res.corsOrigin, vary: "Origin" } : {});
+
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(status, { "content-type": MIME[".json"], "cache-control": "no-store", ...(res.kitCors ? { "access-control-allow-origin": res.kitCors, vary: "Origin" } : {}) });
+  res.writeHead(status, { "content-type": MIME[".json"], "cache-control": "no-store", ...corsOf(res) });
   res.end(body);
 }
 
@@ -923,17 +961,9 @@ async function handle(req, res) {
   const url = new URL(req.url, "http://127.0.0.1");
   const q = url.searchParams;
   const p = url.pathname;
-  {
-    const host = String(req.headers.host || ""), origin = String(req.headers.origin || "");
-    const mine = (o, n) => o === "http://127.0.0.1:" + n || o === "http://localhost:" + n;
-    const towerPort = Number(process.env.TOWER_PORT || 7788);
-    if (host !== "127.0.0.1:" + PORT && host !== "localhost:" + PORT) { res.writeHead(403, { "content-type": "text/plain" }); return res.end("forbidden: unknown host"); }
-    const trusted = !origin || mine(origin, PORT) || mine(origin, towerPort);
-    if (!trusted && req.method !== "GET" && req.method !== "HEAD") { res.writeHead(403, { "content-type": "text/plain" }); return res.end("forbidden: other website"); }
-    res.kitCors = trusted && origin ? origin : "";
-  }
+  if (otherSite(req, res, p)) return;
   if (req.method === "OPTIONS") {
-    res.writeHead(204, { ...(res.kitCors ? { "access-control-allow-origin": res.kitCors, vary: "Origin" } : {}), "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "content-type" });
+    res.writeHead(204, { ...corsOf(res), "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "content-type" });
     return res.end();
   }
 
