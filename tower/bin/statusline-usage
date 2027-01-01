@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Status line command for Claude Code"""
+import json, os, sys, time
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+rl = d.get('rate_limits')
+try:
+    os.makedirs(HERE + '/state/usage/model', exist_ok=True)
+    sid = d.get('session_id') or 'unknown'
+    m = {'at': time.time(), 'account': os.environ.get('TOWER_ACCOUNT') or None, 'model': (d.get('model') or {}).get('id'), 'name': (d.get('model') or {}).get('display_name'), 'effort': (d.get('effort') or {}).get('level') if isinstance(d.get('effort'), dict) else d.get('effort')}
+    mp = HERE + '/state/usage/model/' + sid + '.json'
+    json.dump(m, open(mp + '.tmp', 'w'))
+    os.replace(mp + '.tmp', mp)
+except Exception:
+    pass
+if os.environ.get('TOWER_STATUSLINE_DEBUG'):
+    json.dump(d, open(HERE + '/state/statusline_sample.json', 'w'), indent=1)
+if rl:
+    out = HERE + '/state/usage'
+    os.makedirs(out, exist_ok=True)
+    rec = {'at': time.time(), 'session_id': d.get('session_id'), 'account': os.environ.get('TOWER_ACCOUNT') or None, 'model': (d.get('model') or {}).get('id'), 'subscription_type': d.get('subscription_type'), 'rate_limits': rl}
+    path = '%s/%s.json' % (out, d.get('session_id') or 'unknown')
+    prev = None
+    try:
+        prev = json.load(open(path))
+    except Exception:
+        pass
+    json.dump(rec, open(path + '.tmp', 'w'))
+    os.replace(path + '.tmp', path)
+    if rec['account']:
+        os.makedirs(out + '/by-account', exist_ok=True)
+        ap = '%s/by-account/%s.json' % (out, rec['account'])
+        json.dump(rec, open(ap + '.tmp', 'w'))
+        os.replace(ap + '.tmp', ap)
+    if not prev or rec['at'] - prev.get('at', 0) > 60 or prev.get('rate_limits') != rl:
+        line = {'at': round(rec['at']), 'sid': rec['session_id'], 'model': rec['model'], 'cost_usd': (d.get('cost') or {}).get('total_cost_usd'), 'five_hour': rl.get('five_hour'), 'seven_day': rl.get('seven_day')}
+        with open(out + '/calibration.jsonl', 'a') as f:
+            f.write(json.dumps(line) + '\n')
+
+def pct(v):
+    p = (v or {}).get('used_percentage') if isinstance(v, dict) else None
+    return None if p is None else round(p)
+parts = []
+for key, label in (('five_hour', '5h'), ('seven_day', 'week')):
+    p = pct((rl or {}).get(key))
+    if p is not None:
+        parts.append('%s %d%%' % (label, p))
+print(' · '.join(parts) if parts else (d.get('model') or {}).get('display_name', ''))

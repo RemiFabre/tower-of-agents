@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PORT="${TOWER_PORT:-7788}"
+export PATH="$PATH:/usr/sbin:/sbin"
+pid() { lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null | head -1; }
+case "${1:-status}" in
+  start)  [[ -n "$(pid)" ]] && { echo "already running (pid $(pid))"; exit 0; }
+          mkdir -p "$HERE/logs"; nohup python3 "$HERE/server.py" > "$HERE/logs/server.log" 2>&1 &
+          sleep 1; echo "started: http://localhost:$PORT" ;;
+  stop)   p="$(pid)"; [[ -n "$p" ]] && kill "$p" && echo "stopped" || echo "not running" ;;
+  open)   "$0" start >/dev/null; open -na "Google Chrome" --args --app="http://localhost:$PORT" ;;
+  status) p="$(pid)"; [[ -n "$p" ]] && echo "running (pid $p) http://localhost:$PORT" || echo "not running" ;;
+  usage)  curl -s "http://localhost:$PORT/api/sessions" | python3 -c "
+import json, sys, time
+u = json.load(sys.stdin).get('usage')
+if not u or not u['limits']: sys.exit('no usage report yet (needs a session running bin/statusline-usage)')
+if '--json' in sys.argv: print(json.dumps(u)); sys.exit()
+now = time.time()
+for l in u['limits']:
+    left = (l['resets_at'] or 0) - now
+    when = 'window already reset, waiting for a fresh report' if l['stale'] else 'resets in %dh %02dm' % (left // 3600, left % 3600 // 60) if left < 172800 else 'resets in %d days' % (left // 86400)
+    pace = ', on pace for %d%%' % l['projected'] if l.get('projected') is not None and not l['stale'] else ''
+    if l.get('used') is None: print('%s limit: %s' % (l['label'], l.get('estimate', 'no data'))); continue
+    print('%s limit: %d%% used%s, %s' % (l['label'], l['used'], pace, when))
+print('reported %d min ago' % ((now - u['at']) // 60))
+" ${2:-} ;;
+  rotate-advice)
+          shift; SID=""; JSON=0
+          while [[ $# -gt 0 ]]; do case "$1" in --session) SID="${2:-}"; shift 2 ;; --json) JSON=1; shift ;; *) shift ;; esac; done
+          OUT="$(curl -s --max-time 1 "http://localhost:$PORT/api/rotate-advice${SID:+?session=$SID}" 2>/dev/null)"
+          if [[ "$JSON" == 1 ]]; then echo "${OUT:-{\"verdict\":\"keep\",\"reason\":\"tower not answering\",\"line\":\"keep tower not answering\"}}"; exit 0; fi
+          LINE="$(printf '%s' "$OUT" | sed -n 's/.*"line": "\([^"]*\)".*/\1/p')"
+          case "$LINE" in rotate\ *|keep\ *) echo "$LINE" ;; *) echo "keep tower not answering" ;; esac
+          exit 0 ;;
+  reading)
+          [[ "${2:-}" =~ ^[a-z]+$ && "${3:-}" =~ ^[0-9]+$ ]] || { echo 'usage: tower reading fable 78'; exit 1; }
+          mkdir -p "$HERE/state/usage"; python3 -c "import json,time,sys; print(json.dumps({'at': round(time.time()), 'model': sys.argv[1], 'pct': int(sys.argv[2]), 'window': 'seven_day', 'source': 'tower reading'}))" "$2" "$3" >> "$HERE/state/usage/model_readings.jsonl"
+          echo "noted: $2 weekly limit at $3% now; the Tower's estimate follows within five minutes" ;;
+  tmux)
+          case "${2:-status}" in
+            on)  mkdir -p "$HERE/state"; echo on > "$HERE/state/tmux-new-sessions"; echo "new sessions start inside tmux (bin/spawn-session); the secretary never does" ;;
+            windowless) mkdir -p "$HERE/state"; echo windowless > "$HERE/state/tmux-new-sessions"; echo "new sessions start inside tmux with no window (the Pages pane is their terminal); the secretary never does" ;;
+            off) rm -f "$HERE/state/tmux-new-sessions"; echo "new sessions start in a plain iTerm window" ;;
+            *)   case "$(cat "$HERE/state/tmux-new-sessions" 2>/dev/null)" in on) echo "new sessions: inside tmux, with an iTerm window" ;; windowless) echo "new sessions: inside tmux, no window" ;; *) echo "new sessions: plain iTerm windows" ;; esac
+                 "$HERE/bin/ttmux" list-sessions -F '  #{session_name}: #{session_attached} window(s) attached, since #{t:session_created}' 2>/dev/null || echo "  no session runs in the Tower's tmux" ;;
+          esac ;;
+  keepwarm)
+          case "${2:-status}" in
+            on)  rm -f "$HERE/state/keepwarm.off"; echo "keep-warm on" ;;
+            off) mkdir -p "$HERE/state"; touch "$HERE/state/keepwarm.off"; echo "keep-warm off (effective within 5 seconds)" ;;
+            *)   curl -s --max-time 5 "http://localhost:$PORT/api/keepwarm" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+print('keep-warm is %s: ping idle sessions for up to %g h after real use, between %02d:00 and %02d:00' % ('ON' if d['enabled'] else 'OFF', d['cutoff_h'], d['hours'][0], d['hours'][1]))
+print('last %d days: %d pings (about %.2f%% of a 5 hour window), %d cold wakes avoided (about %.2f%%), net %+.2f%%' % (d['days'], d['pings'], d['pings_cost_pct'], d['cold_wakes_avoided'], d['avoided_pct'], d['net_pct']))
+print('problems: %d pings that rewrote the cache, %d unanswered, %d skipped because the input box was not empty' % (d['misses'], d['unanswered'], d['skipped_draft']))
+for sid, why in d['disabled'].items(): print('  switched off for', sid[:8], ':', why)
+" ;;
+          esac ;;
+  spaces) shift; exec "$HERE/bin/pick-space" --verbose "$@" ;;
+  name)   [[ -n "${2:-}" && -n "${3:-}" ]] || { echo 'usage: tower name <session> "title"'; exit 1; }
+          mkdir -p "$HERE/state"; python3 - "$HERE/state/titles.json" "$2" "$3" <<'PY'
+import json, sys, os
+path, key, title = sys.argv[1:4]
+try: d = json.load(open(path))
+except Exception: d = {}
+d[key] = title
+json.dump(d, open(path + '.tmp', 'w'), indent=1); os.replace(path + '.tmp', path)
+print('named', key, '->', title)
+PY
+          ;;
+  succeed) shift; exec python3 "$HERE/bin/tower-succeed" "$@" ;;
+  *)      echo "usage: tower start|stop|status|open|spaces|usage|name|succeed"; exit 1 ;;
+esac

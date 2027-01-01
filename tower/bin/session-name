@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""A name of its own for a new Claude session"""
+import argparse
+import glob
+import json
+import os
+import re
+import secrets
+import sys
+import unicodedata
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SESSIONS = os.getenv('CLAUDE_SESSIONS_DIR', os.path.expanduser('~/.claude/sessions'))
+KNOWN = os.getenv('TOWER_KNOWN_JSON', os.path.join(HERE, 'state', 'known.json'))
+PLAIN = re.compile('[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+CLAUDE = re.compile('(^|[\\s;&|(])claude(?=\\s|$)')
+RESUME = re.compile('\\s(--resume|-r|--continue|-c|--from-pr)(?=[\\s=]|$)')
+NAMED = re.compile('\\s(-n|--name)(?=[\\s=]|$)')
+SECRETARY = re.compile('secretary', re.IGNORECASE)
+SUBCOMMANDS = {'update', 'upgrade', 'mcp', 'config', 'doctor', 'install', 'setup-token', 'migrate-installer', 'plugin', 'auth', 'login', 'logout'}
+
+def live_names():
+    out = set()
+    for path in glob.glob(os.path.join(SESSIONS, '*.json')):
+        try:
+            info = json.load(open(path))
+            pid = int(info.get('pid') or 0)
+            if pid <= 0:
+                continue
+            os.kill(pid, 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if isinstance(info.get('name'), str):
+            out.add(info['name'])
+    return out
+
+def tower_names():
+    try:
+        known = json.load(open(KNOWN))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(known, dict):
+        return set()
+    return {v.get('name') for v in known.values() if isinstance(v, dict) and isinstance(v.get('name'), str)}
+
+def slug(text, limit=32):
+    text = unicodedata.normalize('NFKD', text or '').encode('ascii', 'ignore').decode()
+    s = re.sub('[^a-z0-9]+', '-', text.lower()).strip('-')
+    if len(s) > limit:
+        cut = s[:limit + 1].rsplit('-', 1)[0]
+        s = (cut if len(cut) >= 8 else s[:limit]).strip('-')
+    return s
+
+def needs_name(cmd):
+    m = CLAUDE.search(cmd)
+    if not m:
+        return False
+    rest = cmd[m.end():]
+    words = rest.split()
+    if words and words[0] in SUBCOMMANDS:
+        return False
+    return not RESUME.search(rest) and (not NAMED.search(rest))
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument('--cwd', default='')
+    ap.add_argument('--title', default='')
+    ap.add_argument('--want')
+    ap.add_argument('--cmd')
+    ap.add_argument('--check', action='store_true', help="with --want: only check that this name can be given to --cmd's session; print nothing")
+    a = ap.parse_args()
+    if a.want is not None:
+        if not PLAIN.fullmatch(a.want):
+            print(f'not a plain name: {a.want!r} (letters, digits, - and _ only)', file=sys.stderr)
+            return 1
+        if SECRETARY.match(a.want):
+            print(f"{a.want!r}: names starting with 'secretary' are the secretary's own (its scripts name it)", file=sys.stderr)
+            return 1
+    if a.check:
+        if a.want is None:
+            print('--check needs --want', file=sys.stderr)
+            return 2
+        if a.cmd is not None and (not needs_name(a.cmd)):
+            print(f'--name {a.want}: not used: the command starts no new unnamed claude session (a resume or continue, a -n of its own, a claude subcommand, or not claude)', file=sys.stderr)
+            return 1
+        return 0
+    if a.cmd is not None and (not needs_name(a.cmd)):
+        return 0
+    live = live_names()
+    if a.want:
+        name, n = (a.want, 2)
+        while name in live:
+            name, n = (f'{a.want}-{n}', n + 1)
+        print(name)
+        return 0
+    taken = live | tower_names()
+    cwd = os.path.realpath(os.path.expanduser(a.cwd)) if a.cwd else ''
+    home = os.path.realpath(os.path.expanduser('~'))
+    base = slug(os.path.basename(cwd)) if cwd and cwd not in (home, '/') else ''
+    base = base or slug(a.title) or 'session'
+    if SECRETARY.match(base):
+        base = 'session-' + base
+    for digits in (2, 4):
+        free = [f'{base}-{i:0{digits}x}' for i in range(16 ** digits)]
+        free = [x for x in free if x not in taken]
+        if free:
+            print(secrets.choice(free))
+            return 0
+    print(f'{base}-{secrets.token_hex(4)}')
+    return 0
+if __name__ == '__main__':
+    sys.exit(main())

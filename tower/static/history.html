@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tower History</title>
+<link rel="icon" href="/icon-192.png">
+<meta name="theme-color" content="#0D141A">
+<link rel="stylesheet" href="/fonts.css">
+<link rel="stylesheet" href="/tower.css">
+</head>
+<body>
+<header>
+  <h1>History<small id="sub">Reading the closed sessions…</small></h1>
+  <input class="search" id="q" type="search" placeholder="Filter by title, folder or words" aria-label="Filter the history">
+  <div class="headtools"><a class="btn" href="/">Back to the live sessions</a></div>
+</header>
+<main id="bays"></main>
+<footer>
+  <span><b>Click a row</b> to read what happened in that session: your prompts and its answers, with the tool calls folded. Conversations stay on this Mac: the page is served to this machine only and nothing is copied anywhere.</span>
+  <span><b>Resume</b> reopens the session in its own window on its theme's workspace (themes.json), with permissions skipped as usual. Nothing is spent until you speak to it; its first answer then rewrites its whole context into the cache, which is the price shown. Next to it, what a fresh agent needs to get up to date from a handoff note: <span id="freshnote">an estimate from measured rotations</span>. When the fresh price is far lower, a short note to a new agent is the cheaper road, and the old conversation stays readable here.</span>
+  <span id="limitnote" hidden></span>
+</footer>
+<div id="toast" hidden></div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money = v => v >= 10 ? '$' + v.toFixed(1) : '$' + v.toFixed(2);
+const share = l => !l ? '' : l.pct < 0.05 ? 'about 0% of 5 h' : 'about ' + (l.pct < 10 ? l.pct.toFixed(1) : Math.round(l.pct)) + '% of 5 h';
+const shareTitle = l => !l ? '' : `Share of your 5 hour limit: between ${l.low.toFixed(1)}% and ${l.high.toFixed(1)}%`;
+function dur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  if (m < 60) return m + 'm';
+  if (h < 24) return h + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+  return d + 'd ' + (h % 24) + 'h';
+}
+const clock = ts => new Date(ts * 1000).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+let DATA = null, resuming = null, resumingTimer;
+
+function rowHTML(s, now) {
+  const d = new Date(s.last * 1000);
+  const head = `
+  <span class="cap" title="${esc(clock(s.last))}"><b>${d.getDate()}</b><span>${d.toLocaleString('en-GB', { month: 'short' })}</span></span>
+  <span class="main">
+    <span class="top"><span class="title">${esc(s.title)}</span><span class="proj">${esc(s.cwd)}${s.model ? ' · ' + esc(s.model) : ''}</span>${s.closed_at ? '<span class="pill">closed from the Tower</span>' : ''}</span>
+    ${s.latest ? `<span class="latest">${esc(s.latest)}</span>` : ''}
+    <span class="when">last active ${dur(now - s.last)} ago, ${esc(clock(s.last))} · ${s.turns || 0} ${s.turns === 1 ? 'turn' : 'turns'}${s.cost ? ' · cost ' + money(s.cost) + ' in all' : ''}</span>
+  </span>`;
+  if (resuming && resuming.sid === s.sid) return head + confirmHTML(s);
+  return head + `
+  <span class="cell r"><span class="v">${s.context ? Math.round(s.context / 1000) + 'k' : 'n/a'}</span><span class="k">context</span></span>
+  <span class="cell r" title="${esc(shareTitle(s.wake_limit))}"><span class="v">${money(s.wake_cost)}${s.wake_limit ? ' · ' + share(s.wake_limit).replace('about ', '').replace(' of 5 h', '') : ''}</span><span class="k">to resume${s.warm ? ' (cache still warm)' : ''} · fresh agent ${money(s.fresh_cost)}</span></span>
+  <span class="cell acts"><a class="btn" href="/session/${s.sid}">Read</a>${s.resumable ? `<button type="button" class="btn" data-resume="${s.sid}">Resume…</button>` : ''}</span>`;
+}
+function confirmHTML(s) {
+  const c = resuming;
+  if (c.stage === 'busy') return `<span class="confirm"><span class="q"><b>Opening the window…</b></span></span>`;
+  const cheaper = c.fresh_cost < c.wake_cost;
+  return `<span class="confirm" role="group" aria-label="Confirm resuming ${esc(s.title)}"><span class="q"><b>Resume this session?</b> It comes back without a window, under its own name: its terminal shows beside its pages in the Pages view. Its first answer will cost about <b>${money(c.wake_cost)}</b>${c.wake_limit ? ' (' + share(c.wake_limit) + ')' : ''}, to put ${Math.round(c.context / 1000)}k tokens back in the cache. A fresh agent with a handoff note costs about <b>${money(c.fresh_cost)}</b>${c.fresh_limit ? ' (' + share(c.fresh_limit) + ')' : ''}${cheaper ? ', and you can still read this conversation here' : ''}.</span>
+    <span class="acts"><button type="button" class="btn go" data-go="${s.sid}">Resume for about ${money(c.wake_cost)}</button><button type="button" class="btn" data-keep="1">Leave it closed</button></span></span>`;
+}
+function setResuming(v) {
+  resuming = v; clearTimeout(resumingTimer);
+  if (v && v.stage !== 'busy') resumingTimer = setTimeout(() => { resuming = null; render(); }, 40000);
+  render();
+}
+
+function render() {
+  if (!DATA) return;
+  const q = $('#q').value.trim().toLowerCase(), now = DATA.now;
+  const rows = DATA.sessions.filter(s => !q || [s.title, s.cwd, s.latest, s.first_prompt, s.name].some(x => (x || '').toLowerCase().includes(q)));
+  $('#sub').textContent = DATA.scanning ? `Reading transcripts: ${DATA.done} of ${DATA.total}…` : `${DATA.sessions.length} closed sessions kept on this Mac`;
+  const bays = $('#bays');
+  if (!bays.children.length) bays.innerHTML = `<section class="bay"><h2>Closed sessions <i></i><em>Most recent first. Click to read, or resume after seeing the price.</em></h2>
+    <div class="colhead"><span>Last day</span><span>Session</span><span>Context</span><span>Resume or restart</span><span></span></div><div class="rack"></div></section>`;
+  $('#bays h2 i').textContent = rows.length;
+  $('#bays .rack').innerHTML = rows.length ? rows.map(s => `<div class="strip" data-sid="${s.sid}" tabindex="0" role="link" aria-label="Read ${esc(s.title)}">${rowHTML(s, now)}</div>`).join('')
+    : `<div class="empty">${DATA.scanning ? 'Still reading the transcripts, rows appear as they are read.' : 'Nothing matches.'}</div>`;
+  const ls = DATA.limit_share, n = DATA.fresh_samples;
+  $('#freshnote').textContent = `an estimate from ${n} measured ${n === 1 ? 'rotation' : 'rotations'}`;
+  $('#limitnote').hidden = !ls;
+  if (ls) $('#limitnote').innerHTML = `<b>Share of the 5 hour limit</b> is an estimate from ${ls.windows} ${ls.windows === 1 ? 'window' : 'windows'} and gets better with every window. Hover a price for its range.`;
+}
+
+let toastTimer;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 4000); }
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Request failed'), j);
+  return j;
+}
+async function refresh() {
+  try { DATA = await (await fetch('/api/history')).json(); if (!resuming) render(); } catch (e) { $('#sub').textContent = 'Lost contact with the Tower server.'; }
+  setTimeout(refresh, DATA && DATA.scanning ? 1500 : 30000);
+}
+async function act(e) {
+  const t = e.target;
+  try {
+    if (t.closest('a')) return;
+    if (t.closest('[data-keep]')) return setResuming(null);
+    const open = t.closest('[data-resume]'), go = t.closest('[data-go]');
+    if (open) return setResuming({ stage: 'ask', ...(await post('/api/resume/prepare', { sid: open.dataset.resume })) });
+    if (go && resuming) {
+      const c = resuming;
+      setResuming({ ...c, stage: 'busy' });
+      try {
+        const j = await post('/api/resume', { sid: c.sid, ticket: c.ticket });
+        toast(j.space ? 'Resumed in a new window on space ' + j.space + '. It is back on the Tower.' : 'Resumed in a new window.');
+      } finally { setResuming(null); }
+      return setTimeout(refresh, 3000);
+    }
+    if (t.closest('.confirm')) return;
+    const strip = t.closest('.strip');
+    if (strip) location.href = '/session/' + strip.dataset.sid;
+  } catch (err) { toast(err.message); }
+}
+$('#bays').addEventListener('click', act);
+$('#bays').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList.contains('strip')) location.href = '/session/' + e.target.dataset.sid; });
+$('#q').addEventListener('input', render);
+$('#q').value = new URLSearchParams(location.search).get('q') || '';
+refresh();
+</script>
+</body>
+</html>

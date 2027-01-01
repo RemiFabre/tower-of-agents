@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Who took over from whom, so a rotated session's pages go to its successor"""
+import fcntl, glob, json, os, re, sys, time
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATE = HERE + '/state'
+FILE = STATE + '/successions.json'
+HOME = os.path.expanduser('~')
+UUID = re.compile('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+def sessions():
+    out = {}
+    for sid, v in list(load(STATE + '/closed.json', {}).items()) + list(load(STATE + '/known.json', {}).items()):
+        if isinstance(v, dict):
+            out[sid] = v.get('name') or out.get(sid)
+    for f in glob.glob(HOME + '/.claude/sessions/*.json'):
+        d = load(f, {})
+        if d.get('sessionId'):
+            out[d['sessionId']] = d.get('name') or out.get(d['sessionId'])
+    return out
+
+def resolve(who, known):
+    if who == 'self':
+        who = os.environ.get('CLAUDE_CODE_SESSION_ID') or ''
+        if not who:
+            sys.exit('"self" needs CLAUDE_CODE_SESSION_ID (run it from the session itself), or give its name')
+    if UUID.match(who):
+        return who
+    hits = sorted({sid for sid, name in known.items() if name == who or (len(who) >= 8 and sid.startswith(who))})
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        sys.exit('no session called %s (give its full id, or its name as ListAgents shows it)' % who)
+    sys.exit('%s names several sessions: %s (give the full id)' % (who, ', '.join(hits)))
+
+def label(sid, known):
+    return known.get(sid) or sid[:8]
+
+def update(change):
+    os.makedirs(STATE, exist_ok=True)
+    with open(FILE + '.lock', 'a') as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = load(FILE, {})
+        d.setdefault('links', {})
+        d.setdefault('pending', [])
+        out = change(d)
+        with open(FILE + '.tmp', 'w') as f:
+            json.dump(d, f, indent=1)
+        os.replace(FILE + '.tmp', FILE)
+        return out
+
+def chain(links, sid):
+    out = [sid]
+    while len(out) < 20:
+        nxt = (links.get(out[-1]) or {}).get('new')
+        if not nxt or nxt in out:
+            break
+        out.append(nxt)
+    return out
+
+def main(a):
+    known = sessions()
+    if not a or a[0] in ('-h', '--help'):
+        print(__doc__.strip())
+        return
+    if a[0] == '--check':
+        print(resolve(a[1] if len(a) > 1 else '', known))
+        return
+    if a[0] == '--list':
+        links = load(FILE, {}).get('links') or {}
+        for old, v in sorted(links.items(), key=lambda kv: -(kv[1].get('at') or 0)):
+            print('%s  %s -> %s  (%s)' % (time.strftime('%d %b %H:%M', time.localtime(v.get('at') or 0)), label(old, known), label(v.get('new') or '?', known), v.get('via') or ''))
+        for p in load(FILE, {}).get('pending') or []:
+            print('pending  %s -> the session starting on %s' % (label(p.get('old') or '?', known), p.get('tty')))
+        return
+    if a[0] == '--undo':
+        old = resolve(a[1] if len(a) > 1 else '', known)
+        gone = update(lambda d: d['links'].pop(old, None))
+        print('forgot %s -> %s' % (label(old, known), label(gone['new'], known)) if gone else 'no link from %s' % label(old, known))
+        return
+    if a[0] == '--pending':
+        old = a[1] if len(a) > 1 else ''
+        tty = (a[3] if len(a) > 3 and a[2] == '--tty' else '').replace('/dev/', '')
+        if not UUID.match(old) or not re.match('^ttys?\\d+$', tty):
+            sys.exit('usage: tower-succeed --pending <old session id> --tty <tty>')
+        update(lambda d: d['pending'].append({'old': old, 'tty': tty, 'at': time.time()}))
+        return
+    old = resolve(a[0], known)
+    new = resolve(a[1] if len(a) > 1 else 'self', known)
+    if old == new:
+        sys.exit('a session cannot take over from itself')
+
+    def link(d):
+        if old in chain(d['links'], new):
+            sys.exit('%s already took over from %s' % (label(old, known), label(new, known)))
+        before = (d['links'].get(old) or {}).get('new')
+        d['links'][old] = {'new': new, 'at': time.time(), 'via': 'tower succeed'}
+        return before if before != new else None
+    before = update(link)
+    print('noted: %s took over from %s%s. Pages of %s now go to %s in the Tower pane, the user’s words from the pane and the voice relay.' % (label(new, known), label(old, known), ' (replacing its link to %s)' % label(before, known) if before else '', label(old, known), label(new, known)))
+if __name__ == '__main__':
+    main(sys.argv[1:])

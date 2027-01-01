@@ -1,0 +1,8 @@
+{
+  "_about": "The Map of pages and the Pages list group pages by project: a page goes to the project whose folder globs match its session's folder (else whose title globs match the session's title). Edit freely.",
+  "groups": [
+    {"name": "Work", "hue": 210, "projects": [{"name": "Projects", "folders": ["~/work/*", "~/projects/*"], "titles": []}]},
+    {"name": "Agents", "hue": 150, "projects": [{"name": "Tower of Agents", "folders": ["~/tower-of-agents", "~/tower-of-agents/*"], "titles": ["secretary*"]}]}
+  ],
+  "pages": {}
+}

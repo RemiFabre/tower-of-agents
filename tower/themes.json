@@ -1,0 +1,6 @@
+{
+  "_about": "Only used for sessions in iTerm windows with yabai: which macOS workspace a new session window goes to. Windowless sessions (the kit's default) ignore it.",
+  "cap": 6,
+  "candidates": [1, 2, 3],
+  "workspaces": {}
+}

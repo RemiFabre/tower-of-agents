@@ -1,0 +1,11 @@
+state/
+tower/state/
+tower/logs/
+secretary/runtime/
+pages/local/data/
+pages/local/logs/
+pages/local/site-data/
+pages/local/site-logs/
+__pycache__/
+*.pyc
+.DS_Store

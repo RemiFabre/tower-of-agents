@@ -1,0 +1,57 @@
+#!/bin/bash
+# kit: one command for Tower of Agents. Run `kit help`.
+set -uo pipefail
+SELF="$0"; while [[ -L "$SELF" ]]; do L="$(readlink "$SELF")"; [[ "$L" == /* ]] && SELF="$L" || SELF="$(dirname "$SELF")/$L"; done
+KIT="$(cd "$(dirname "$SELF")/.." && pwd)"
+T="$KIT/tower/bin"
+SEC="$KIT/secretary/scripts/mac/secretary"
+cmd="${1:-help}"; shift 2>/dev/null || true
+case "$cmd" in
+  start)
+    "$T/ttmux" list-sessions >/dev/null 2>&1 || "$T/ttmux" new-session -d -s kit-keep "sleep 2147483647"
+    "$T/tower" start
+    "$T/tower-service" start pages ;;
+  stop)      "$T/tower-service" stop pages; "$T/tower" stop ;;
+  status)    "$T/tower" status; "$T/tower-service" status ;;
+  open)      open "http://localhost:${TOWER_PORT:-7788}" ;;
+  secretary) exec "$SEC/start_secretary.sh" "$@" ;;
+  spawn)     exec "$T/spawn-session" --windowless "$@" ;;
+  usage)     exec "$T/tower" usage "$@" ;;
+  account)   exec "$T/tower-account" "$@" ;;
+  lp)
+    if [[ $# -eq 0 ]]; then
+      cat <<'TXT'
+kit lp publish <file.html> --name <name> [--label "New: ..." | "Important: ..." | "Quiet: ..."] [--files a.png,b.mp4]
+kit lp outline <name>                     sections, what the user read, open boxes (read this, not the page)
+kit lp section <name> <id> --html <file>  replace one section ([--top | --after <id> | --before <id> | --remove])
+kit lp needs <name> [add "..." --link '#s-id' | done <id> | undo <id> | remove <id>]   boxes at the top
+kit lp list <name> fields                 what the user typed in the page's boxes
+kit lp archive <name> <id>                take a finished part off the page
+kit lp pages | url <name> | retire <name>
+TXT
+      exit 0
+    fi
+    exec node "$KIT/pages/tools/lp.mjs" "$@" ;;
+  ledger)    exec "$SEC/ledger.sh" "$@" ;;
+  note)      exec "$SEC/inbox_post.sh" "$@" ;;
+  ctx)       exec "$KIT/tools/ctx-now" "$@" ;;
+  heavy)     exec "$KIT/tools/heavy" "$@" ;;
+  attach)    exec "$T/ttmux" attach -t "=${1:?usage: kit attach <tmux session>}" ;;
+  help|*)
+    cat <<'TXT'
+kit start | stop | status     the Tower (http://localhost:7788) and the page server (http://127.0.0.1:7795)
+kit open                      open the Tower in your browser
+kit secretary                 start the secretary session
+kit spawn --title "project: job" "cd <folder> && claude 'Read BRIEF.md and do what it says.'"
+                              start a named session (windowless, in the kit's tmux; --account auto|<id>)
+kit attach <tmux session>     see a windowless session's terminal
+kit usage                     5-hour and weekly limits, per account
+kit account list | add <id>   extra Claude accounts (tokens in the Keychain)
+kit lp ...                    publish and update pages (kit lp with no argument lists the commands)
+kit ledger                    what every session did last, who waits on you
+kit note --from <name> "text" queue a note
+kit ctx                       this session's context size
+kit heavy -g <GB> -n <name> -- <command>    run a heavy job when memory allows
+TXT
+    ;;
+esac

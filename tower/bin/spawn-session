@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+YABAI="$(command -v yabai || echo /opt/homebrew/bin/yabai)"
+TITLE=""; SPACE="${TOWER_SPAWN_SPACE:-}"; FLIP=1; TILE=1; TMUX_MODE=""; ATTACH=""; CMD=""; WINDOWLESS=""
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --title) TITLE="${2:-}"; shift 2 ;;
+    --space) SPACE="${2:-}"; shift 2 ;;
+    --no-flip) FLIP=0; shift ;;
+    --no-tile) TILE=0; shift ;;
+    --tmux) TMUX_MODE=1; shift ;;
+    --windowless) WINDOWLESS=1; TMUX_MODE=1; shift ;;
+    --secretary) SECRETARY_OK=1; shift ;;
+    --no-tmux) TMUX_MODE=0; shift ;;
+    --attach) ATTACH="${2:-}"; shift 2 ;;
+    --succeeds) SUCCEEDS="${2:-}"; shift 2 ;;
+    --account) ACCOUNT="${2:-}"; shift 2 ;;
+    --name) WANT_NAME="${2:-}"; shift 2 ;;
+    *) echo "unknown option $1" >&2; exit 1 ;;
+  esac
+done
+CLAUDE_RE='(^|[[:space:];&|(])claude([[:space:]]|$)'
+CMD_PEEK="${1:-}"
+CHROME_RE='(^|[[:space:]])--chrome([[:space:]]|$)'
+IS_SEC=""
+[[ -n "${SECRETARY_OK:-}" || "$CMD_PEEK" == *tower-of-agents/secretary/secretary* ]] && IS_SEC=1
+if [[ -n "${WANT_NAME:-}" ]]; then
+  NO_NAME=""
+  [[ -n "${ATTACH:-}" ]] && NO_NAME="an attach starts no new session"
+  [[ -n "$IS_SEC" ]] && NO_NAME="the secretary is named by its own scripts"
+  [[ "${TOWER_NEW_SESSION_NAME:-auto}" == none ]] && NO_NAME="TOWER_NEW_SESSION_NAME=none switches names off"
+  [[ -n "$NO_NAME" ]] && { echo "--name $WANT_NAME: not used: $NO_NAME. Nothing started." >&2; exit 1; }
+  "$HERE/bin/session-name" --check --want="$WANT_NAME" --cmd="$CMD_PEEK" || { echo "Nothing started." >&2; exit 1; }
+fi
+if [[ -z "${ACCOUNT:-}" && -n "$IS_SEC" && -z "${ATTACH:-}" && ! "$CMD_PEEK" =~ --resume ]]; then
+  ACCOUNT="$(/usr/bin/python3 -c 'import json, sys, time
+d = json.load(open(sys.argv[1]))
+print(d["target"] if not d.get("default") and time.time() - d.get("at", 0) < 1800 else "")' "$HERE/state/accounts/secretary-target.json" 2>/dev/null)" || ACCOUNT=""
+  [[ -n "$ACCOUNT" ]] && echo "secretary on $ACCOUNT (the Tower: $(/usr/bin/python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("why", ""))' "$HERE/state/accounts/secretary-target.json" 2>/dev/null))" >&2
+fi
+if [[ -z "${ACCOUNT:-}" && -z "$IS_SEC" && -z "${ATTACH:-}" && "$CMD_PEEK" =~ $CLAUDE_RE && "$CMD_PEEK" =~ $CHROME_RE ]]; then
+  ACCOUNT="$(/usr/bin/python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("account") or "")' "$HERE/state/accounts/chrome.json" 2>/dev/null)" || ACCOUNT=""
+  [[ -n "$ACCOUNT" ]] && echo "--chrome: on $ACCOUNT, where their Chrome extension is paired" >&2
+fi
+if [[ -z "${ACCOUNT:-}" && -z "$IS_SEC" && -z "${ATTACH:-}" && "$CMD_PEEK" =~ $CLAUDE_RE && ! "$CMD_PEEK" =~ --resume && ! "$CMD_PEEK" =~ $CHROME_RE && "${TOWER_DEFAULT_ACCOUNT:-auto}" == auto ]]; then
+  PICK_MODEL="$(printf '%s' "$CMD_PEEK" | sed -nE 's/.*--model[ =]([^ ]+).*/\1/p')"; PICK_MODEL="${PICK_MODEL:-${TOWER_NEW_SESSION_MODEL:-claude-opus-5-5}}"
+  [[ "$PICK_MODEL" == none ]] && PICK_MODEL=""
+  ACCOUNT="$("$HERE/bin/tower-account" auto ${PICK_MODEL:+--model "$PICK_MODEL"} 2>/dev/null)" || ACCOUNT=""
+fi
+ACCOUNT_ENV=""
+if [[ -n "${ACCOUNT:-}" ]]; then
+  [[ "$ACCOUNT" == auto ]] && { ACCOUNT="$("$HERE/bin/tower-account" auto)" || { echo "no account can take a session now" >&2; exit 1; }; }
+  "$HERE/bin/tower-account" has "$ACCOUNT" || { echo "account $ACCOUNT: no token stored (bin/tower-account add $ACCOUNT)" >&2; exit 1; }
+  ACCOUNT_ENV="export TOWER_ACCOUNT=$(printf %q "$ACCOUNT")"
+  if "$HERE/bin/tower-account" full "$ACCOUNT"; then
+    ACCT_CFG="$("$HERE/bin/tower-account" cfg "$ACCOUNT")"
+    ACCOUNT_ENV+=$'\n'"export CLAUDE_CONFIG_DIR=$(printf %q "$ACCT_CFG")"$'\n'"unset CLAUDE_CODE_OAUTH_TOKEN"
+  elif security find-generic-password -s "Session Tower: Claude account" -a "$ACCOUNT" >/dev/null 2>&1; then
+    ACCOUNT_ENV+=$'\n'"export CLAUDE_CODE_OAUTH_TOKEN=\"\$(security find-generic-password -s 'Session Tower: Claude account' -a $(printf %q "$ACCOUNT") -w)\""
+  fi
+fi
+SUCC_OLD=""
+if [[ -n "${SUCCEEDS:-}" ]]; then
+  SUCC_OLD="$(python3 "$HERE/bin/tower-succeed" --check "$SUCCEEDS")" || exit 1
+fi
+note_succession() {
+  [[ -n "$SUCC_OLD" && -n "${1:-}" ]] && python3 "$HERE/bin/tower-succeed" --pending "$SUCC_OLD" --tty "$1" || true
+}
+if [[ -n "${ATTACH:-}" ]]; then
+  [[ "$ATTACH" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "not a tmux session name: $ATTACH" >&2; exit 1; }
+  "$HERE/bin/ttmux" has-session -t "=$ATTACH" 2>/dev/null || { echo "no such tmux session: $ATTACH" >&2; exit 1; }
+  AT_DIR="$("$HERE/bin/ttmux" display -p -t "=$ATTACH:" '#{pane_current_path}' 2>/dev/null)"
+  if [[ "$("$HERE/bin/ttmux" show-options -qv -t "=$ATTACH:" @windowless 2>/dev/null)" == 1 ]]; then
+    ON_HUP="exit 0"
+    [[ -n "$SPACE" ]] || { SPACE="$("$YABAI" -m query --spaces 2>/dev/null | python3 -c "import json,sys; print(next((s['index'] for s in json.load(sys.stdin) if s['has-focus']), ''))" 2>/dev/null)"; FLIP=0; }; TILE=0
+  else
+    ON_HUP="$HERE/bin/ttmux kill-session -t =$ATTACH >/dev/null 2>&1; exit 0"
+  fi
+  CMD="cd $(printf '%q' "${AT_DIR:-$HOME}") && trap $(printf '%q' "$ON_HUP") HUP && $(printf '%q' "$HERE/bin/ttmux") attach -t $(printf '%q' "=$ATTACH")"
+  TMUX_MODE=0
+fi
+CMD="${CMD:-${1:?usage: spawn-session [--title \"name\"] [--space N] [--no-flip] [--tmux|--no-tmux] \"shell command\" | --attach <tmux session>}}"
+START_DIR=""; [[ "$CMD" =~ ^cd\ +([^\&\;\|]+) ]] && START_DIR="$(eval echo "${BASH_REMATCH[1]}")"
+[[ "$SPACE" =~ ^[0-9]+$ ]] || SPACE="$("$HERE/bin/pick-space" --cwd "$START_DIR" --title "$TITLE" 2>/dev/null || echo 3)"
+if [[ "$CMD" =~ ^cd\ +([^\&\;\|]+) ]]; then
+  TRUST_DIR="$(eval echo "${BASH_REMATCH[1]}")"
+  "$HERE/bin/trust-folder" --auto "$TRUST_DIR" 2>/dev/null || true
+  if [[ -n "${ACCT_CFG:-}" && -n "$TRUST_DIR" && "$TRUST_DIR" != "$HOME" ]]; then
+    python3 -c '
+import json, os, sys
+f, d = sys.argv[1], os.path.realpath(os.path.expanduser(sys.argv[2].strip()))
+c = json.load(open(f))
+c.setdefault("projects", {}).setdefault(d, {})["hasTrustDialogAccepted"] = True
+json.dump(c, open(f + ".tmp", "w"), indent=2); os.replace(f + ".tmp", f)' "$ACCT_CFG/.claude.json" "$TRUST_DIR" 2>/dev/null || true
+  fi
+fi
+SESSION_NAME=""
+if [[ -z "$IS_SEC" && -z "${ATTACH:-}" && "${TOWER_NEW_SESSION_NAME:-auto}" != none ]]; then
+  SESSION_NAME="$("$HERE/bin/session-name" --cwd="$START_DIR" --title="$TITLE" ${WANT_NAME:+--want="$WANT_NAME"} --cmd="$CMD")" \
+    || { [[ -n "${WANT_NAME:-}" ]] && exit 1; SESSION_NAME=""; }
+  if [[ -n "$SESSION_NAME" ]]; then
+    CMD="$(python3 -c '
+import re, sys
+cmd, flags = sys.argv[1], sys.argv[2]
+print(re.sub(r"(^|[\s;&|(])claude(?=\s|$)", lambda m: m.group(1) + "claude " + flags, cmd, count=1))' "$CMD" "-n $SESSION_NAME")"
+  fi
+fi
+MODEL="${TOWER_NEW_SESSION_MODEL-claude-opus-5-5}"; EFFORT="${TOWER_NEW_SESSION_EFFORT-xhigh}"
+MIN_VERSION="${TOWER_MIN_CLAUDE_VERSION-2.1.280}"
+version_ok() { python3 -c '
+import re, sys
+have = re.search(r"\d+(\.\d+)+", sys.argv[1]); need = sys.argv[2]
+sys.exit(0 if have and [int(x) for x in have.group(0).split(".")] >= [int(x) for x in need.split(".")] else 1)' "$("$HOME/.local/bin/claude" --version 2>/dev/null || claude --version 2>/dev/null)" "$1"; }
+if [[ -n "$MODEL" && "$MODEL" != none && ! "$CMD" =~ --model && ! "$CMD" =~ --resume ]]; then
+  if [[ -n "$MIN_VERSION" ]] && ! version_ok "$MIN_VERSION"; then
+    "$HOME/.local/bin/claude" update >/dev/null 2>&1 || claude update >/dev/null 2>&1 || true
+    if version_ok "$MIN_VERSION"; then NOTE_VERSION="claude_updated_for_$MODEL"
+    else NOTE_VERSION="claude_too_old_for_${MODEL},started_without_model_flag"; MODEL=""; fi
+  fi
+fi
+if [[ -n "$MODEL" && "$MODEL" != none && ! "$CMD" =~ --model && ! "$CMD" =~ --resume ]]; then
+  FLAGS="--model $MODEL"; [[ -n "$EFFORT" && "$EFFORT" != none && ! "$CMD" =~ --effort ]] && FLAGS="$FLAGS --effort $EFFORT"
+  CMD="$(python3 -c '
+import re, sys
+cmd, flags = sys.argv[1], sys.argv[2]
+print(re.sub(r"(^|[\s;&|(])claude(?=\s|$)", lambda m: m.group(1) + "claude " + flags, cmd, count=1))' "$CMD" "$FLAGS")"
+fi
+mkdir -p "$HERE/state/launch"
+find "$HERE/state/launch" -name 'launch-*.sh' -mtime +2 -delete 2>/dev/null || true
+LAUNCHER="$(mktemp "$HERE/state/launch/launch-XXXXXX")"; mv "$LAUNCHER" "$LAUNCHER.sh"; LAUNCHER="$LAUNCHER.sh"
+{ echo '#!/bin/bash -l'; echo 'export PATH="$HOME/.local/bin:$PATH"'; [[ -n "$ACCOUNT_ENV" ]] && printf '%s\n' "$ACCOUNT_ENV"; printf '%s\n' "$CMD"; echo 'echo; echo session ended; sleep 60'; } > "$LAUNCHER"
+chmod 700 "$LAUNCHER"
+WRAPPED="$LAUNCHER"
+TMUX_SWITCH="$(cat "$HERE/state/tmux-new-sessions" 2>/dev/null)"
+[[ -z "$TMUX_MODE" && -z "$ATTACH" && "$TMUX_SWITCH" == windowless ]] && { WINDOWLESS=1; TMUX_MODE=1; }
+[[ -z "$TMUX_MODE" ]] && { [[ "$TMUX_SWITCH" == on ]] && TMUX_MODE=1 || TMUX_MODE=0; }
+[[ -z "${SECRETARY_OK:-}" ]] && [[ "$START_DIR" == */tower-of-agents/secretary/secretary* || "$CMD" == *tower-of-agents/secretary/secretary* ]] && { TMUX_MODE=0; [[ "$TMUX_SWITCH" == windowless ]] && WINDOWLESS=""; }
+TMUX_NAME="${ATTACH:-}"
+if [[ "$TMUX_MODE" == 1 ]]; then
+  TMUX_NAME="tw-$(date +%m%d-%H%M%S)-$((RANDOM % 900 + 100))"
+  WRAPPED="${LAUNCHER%.sh}-attach.sh"
+  printf '#!/bin/bash\ntrap %q HUP\n%q new-session -A -s %q %q\n' "$HERE/bin/ttmux kill-session -t =$TMUX_NAME >/dev/null 2>&1; exit 0" "$HERE/bin/ttmux" "$TMUX_NAME" "$LAUNCHER" > "$WRAPPED"
+  chmod 700 "$WRAPPED"
+fi
+
+if [[ "$WINDOWLESS" == 1 && -z "$ATTACH" ]] && ! "$HERE/bin/ttmux" list-sessions >/dev/null 2>&1; then
+  WINDOWLESS=""; NOTE_VERSION="${NOTE_VERSION:+$NOTE_VERSION,}no_tmux_server_yet_so_a_window"
+fi
+if [[ "$WINDOWLESS" == 1 && -z "$ATTACH" ]]; then
+  [[ -z "${SECRETARY_OK:-}" ]] && [[ "$START_DIR" == */tower-of-agents/secretary/secretary* || "$CMD" == *tower-of-agents/secretary/secretary* ]] && { echo "the secretary keeps its iTerm window unless --secretary is given" >&2; exit 1; }
+  TMUX_NAME="tw-$(date +%m%d-%H%M%S)-$((RANDOM % 900 + 100))"
+  "$HERE/bin/ttmux" new-session -d -s "$TMUX_NAME" -x 130 -y 45 "$LAUNCHER" || { echo "tmux could not start the session" >&2; exit 1; }
+  "$HERE/bin/ttmux" set-option -t "=$TMUX_NAME:" @windowless 1 >/dev/null
+  PTTY="$("$HERE/bin/ttmux" list-panes -t "=$TMUX_NAME" -F "#{pane_tty}" 2>/dev/null | head -1)"
+  [[ -n "$TITLE" ]] && "$HERE/bin/tower" name "$TMUX_NAME" "$TITLE" >/dev/null
+  note_succession "$PTTY"
+  echo "window=none iterm=none tty=${PTTY#/dev/} space=none tiled=no tmux=$TMUX_NAME${ACCOUNT:+ account=$ACCOUNT}${SESSION_NAME:+ name=$SESSION_NAME}${NOTE_VERSION:+ note=$NOTE_VERSION}"
+  exit 0
+fi
+
+active_space() { "$YABAI" -m query --spaces 2>/dev/null | python3 -c "import json,sys; print(next((s['index'] for s in json.load(sys.stdin) if s['is-visible'] and s['has-focus']), 0))" 2>/dev/null || echo 0; }
+select_iterm_window() { open -a iTerm 2>/dev/null || true; osascript -e "tell application \"iTerm2\"
+repeat with w in windows
+if (id of w) is $1 then
+select w
+activate
+end if
+end repeat
+end tell" >/dev/null 2>&1; }
+walk_to_space() {
+  local cur; cur="$(active_space)"; [[ "$cur" == 0 ]] && return 1
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ "$cur" == "$1" ]] && return 0
+    local key=124; [[ "$cur" -gt "$1" ]] && key=123
+    osascript -e "tell application \"System Events\" to key code $key using {control down, option down}" >/dev/null 2>&1 || return 1
+    local was="$cur"
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do python3 -c "import time; time.sleep(0.15)"; cur="$(active_space)"; [[ "$cur" != "$was" && "$cur" != 0 ]] && break; done
+    [[ "$cur" == "$was" ]] && return 1
+  done
+  [[ "$cur" == "$1" ]]
+}
+wait_for_space() { for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [[ "$(active_space)" == "$1" ]] && return 0; [[ "$i" == 6 && -n "${2:-}" ]] && select_iterm_window "$2"; python3 -c "import time; time.sleep(0.2)"; done; return 1; }
+
+NOTE="${NOTE_VERSION:-}"; BACK_ID=""; BACK_APP=""
+START="$(active_space)"
+if [[ "$START" != "$SPACE" && "$START" != 0 ]]; then
+  if [[ "$FLIP" == 1 ]]; then
+    read -r BACK_ID BACK_APP ANCHOR < <("$YABAI" -m query --windows | python3 -c "
+import json,sys
+ws=json.load(sys.stdin)
+f=next((w for w in ws if w.get('has-focus')), None)
+a=next((w for w in ws if w['app'].startswith('iTerm') and w['space']==$SPACE and not w.get('is-minimized')), None)
+print(f['id'] if f else 0, (f['app'].replace(' ','_') if f else '-'), a['id'] if a else 0)")
+    if [[ "$ANCHOR" != 0 ]] && select_iterm_window "$ANCHOR" && wait_for_space "$SPACE" "$ANCHOR"; then :
+    elif walk_to_space "$SPACE"; then NOTE="reached_by_arrows"
+    else NOTE="could_not_reach_space_$SPACE,created_on_space_$START"; BACK_ID=""
+    fi
+  else
+    NOTE="no_flip,created_on_space_$START"
+  fi
+fi
+
+SPAWN_LOG="$HERE/logs/spawn.log"
+slog() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$SPAWN_LOG"; }
+if ! pgrep -x iTerm2 >/dev/null; then
+  slog "iTerm not running: starting it (${TITLE:-no title})"
+  open -b com.googlecode.iterm2 2>/dev/null || open -a iTerm 2>/dev/null || slog "open could not start iTerm"
+  for _ in $(seq 1 60); do pgrep -x iTerm2 >/dev/null && break; /bin/sleep 0.5; done
+  /bin/sleep 3
+fi
+OSA_ERR="$(mktemp -t spawn-osa)"
+for try in 1 2 3; do
+  OUT="$(osascript - "$WRAPPED" "$TITLE" 2>"$OSA_ERR" <<'OSA'
+on run argv
+  tell application "iTerm2"
+    set w to (create window with default profile command (item 1 of argv))
+    set s to current session of w
+    if (item 2 of argv) is not "" then
+      tell s to set name to (item 2 of argv)
+    end if
+    return ((id of w) as text) & " " & (unique id of s) & " " & (tty of s)
+  end tell
+end run
+OSA
+)" || true                                      # set -e: a failed try must not end the script silently
+  [[ -n "$OUT" ]] && break
+  slog "iTerm window, try $try of 3, failed (${TITLE:-no title}): $(tr '\n' ' ' < "$OSA_ERR" | cut -c1-300)"
+  [[ "$try" != 3 ]] && /bin/sleep 3
+done
+rm -f "$OSA_ERR"
+[[ -z "$OUT" ]] && { echo "iTerm did not open a window (logs/spawn.log)" >&2; exit 1; }
+read -r WID ITERM_ID TTY <<<"$OUT"
+if [[ -n "${TMUX_NAME:-}" && -z "$ATTACH" ]]; then
+  for _ in $(seq 1 40); do "$HERE/bin/ttmux" has-session -t "=$TMUX_NAME" 2>/dev/null && break; /bin/sleep 0.5; done
+  "$HERE/bin/ttmux" has-session -t "=$TMUX_NAME" 2>/dev/null || slog "tmux session $TMUX_NAME not up 20 s after its window opened"
+fi
+[[ -n "$TITLE" ]] && "$HERE/bin/tower" name "$ITERM_ID" "$TITLE" >/dev/null
+python3 -c "import time; time.sleep(0.4)"
+LANDED="$("$YABAI" -m query --windows --window "$WID" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['space'])" 2>/dev/null || echo '?')"
+if [[ "$TILE" == 1 && "$LANDED" == "$SPACE" ]]; then "$HERE/bin/tile-space" "$LANDED" --window "$WID" >/dev/null 2>&1 || true
+elif [[ "$TILE" == 1 ]]; then NOTE="${NOTE:+$NOTE,}left_floating_not_on_space_$SPACE"; fi
+
+if [[ -n "$BACK_ID" && "$BACK_ID" != 0 ]]; then
+  if [[ "$BACK_APP" == iTerm* ]]; then select_iterm_window "$BACK_ID"; else open -a "${BACK_APP//_/ }" 2>/dev/null || true; fi
+  for _ in 1 2 3 4 5 6 7 8; do "$YABAI" -m window --focus "$BACK_ID" >/dev/null 2>&1 && break; python3 -c "import time; time.sleep(0.15)"; done
+elif [[ "$NOTE" == reached_by_arrows* && "$START" != 0 ]]; then
+  walk_to_space "$START" || true
+fi
+TILED="$("$YABAI" -m query --windows --window "$WID" 2>/dev/null | python3 -c "import json,sys; print('no' if json.load(sys.stdin)['is-floating'] else 'yes')" 2>/dev/null || echo '?')"
+if [[ -n "$SUCC_OLD" ]]; then
+  if [[ -n "${TMUX_NAME:-}" ]]; then note_succession "$("$HERE/bin/ttmux" list-panes -t "=$TMUX_NAME" -F "#{pane_tty}" 2>/dev/null | head -1)"; else note_succession "$TTY"; fi
+fi
+echo "window=$WID iterm=$ITERM_ID tty=$TTY space=$LANDED tiled=$TILED${TMUX_NAME:+ tmux=$TMUX_NAME}${ACCOUNT:+ account=$ACCOUNT}${SESSION_NAME:+ name=$SESSION_NAME}${NOTE:+ note=$NOTE}"

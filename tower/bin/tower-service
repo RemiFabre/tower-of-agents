@@ -1,0 +1,28 @@
+#!/bin/bash
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+CONF="$HERE/services.conf"
+T="$HERE/bin/ttmux"
+log() { printf '%s\tservice\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$*" >> "$HERE/logs/actions.log"; }
+line() { awk -v n="$1" '$1 == n && $1 !~ /^#/' "$CONF" 2>/dev/null | head -1; }
+running() { "$T" has-session -t "=svc-$1" 2>/dev/null; }
+start() {
+  local l dir cmd; l="$(line "$1")"
+  [[ -n "$l" ]] || { echo "$1: not in services.conf"; return 1; }
+  running "$1" && { echo "$1: running already"; return 0; }
+  "$T" list-sessions >/dev/null 2>&1 || { echo "$1: no Tower tmux server yet (it is born from iTerm, see spawn-session)"; return 1; }
+  dir="$(eval echo "$(awk '{print $2}' <<<"$l")")"; cmd="$(cut -d' ' -f3- <<<"$l")"
+  "$T" new-session -d -s "svc-$1" -x 160 -y 50 -c "$dir" "$cmd" || { echo "$1: tmux could not start it"; return 1; }
+  "$T" set-option -t "=svc-$1:" @service 1 >/dev/null
+  log "$1 started"; echo "$1: started (tmux svc-$1)"
+}
+case "${1:-}" in
+  up)     ok=0; while read -r n _; do [[ -z "$n" || "$n" == \#* ]] && continue; start "$n" || ok=1; done < "$CONF"; exit $ok ;;
+  start)  start "${2:?name}" ;;
+  stop)   running "${2:?name}" || { echo "$2: not running"; exit 0; }
+          "$T" kill-session -t "=svc-$2" && log "$2 stopped" && echo "$2: stopped" ;;
+  status) while read -r n _; do [[ -z "$n" || "$n" == \#* ]] && continue
+            if running "$n"; then echo "$n running pid $("$T" list-panes -t "=svc-$n" -F '#{pane_pid}' | head -1)"; else echo "$n stopped"; fi
+          done < "$CONF" ;;
+  log)    "$T" capture-pane -p -t "=svc-${2:?name}:" | grep -v '^\s*$' | tail -40 ;;
+  *)      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

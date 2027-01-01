@@ -1,0 +1,113 @@
+#!/usr/bin/python3
+"""Reads each account's limits straight from Anthropic, the way Claude Code's own /usage does"""
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATE = HERE + '/state'
+OUT = STATE + '/usage/api'
+URL = 'https://api.anthropic.com/api/oauth/usage'
+
+def claude_version():
+    try:
+        return os.path.basename(os.path.realpath(os.path.expanduser('~/.local/bin/claude')))
+    except Exception:
+        return '2'
+
+def epoch(iso):
+    if not iso:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(iso.replace('Z', '+00:00')).timestamp()
+    except Exception:
+        return None
+
+def keychain_service(aid, default):
+    if aid == default:
+        return 'Claude Code-credentials'
+    cfg = '%s/accounts/%s/config' % (STATE, aid)
+    try:
+        full = (json.load(open(cfg + '/.claude.json')).get('oauthAccount') or {}).get('accountUuid')
+    except Exception:
+        full = None
+    if not full:
+        return None
+    return 'Claude Code-credentials-' + hashlib.sha256(cfg.encode()).hexdigest()[:8]
+
+def read_oauth(svc):
+    raw = subprocess.run(['security', 'find-generic-password', '-s', svc, '-w'], capture_output=True, text=True).stdout.strip()
+    try:
+        return json.loads(raw).get('claudeAiOauth') or {}
+    except Exception:
+        return {}
+
+def renewed(aid, svc):
+    env = {k: v for k, v in os.environ.items() if k not in ('CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_OAUTH_TOKEN')}
+    env['CLAUDE_CONFIG_DIR'] = '%s/accounts/%s/config' % (STATE, aid)
+    try:
+        subprocess.run([os.path.expanduser('~/.local/bin/claude'), 'auth', 'status'], env=env, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        return None
+    return read_oauth(svc)
+
+def rate_limits(d):
+    rl = {}
+    for key in ('five_hour', 'seven_day'):
+        v = d.get(key)
+        if isinstance(v, dict) and v.get('utilization') is not None:
+            rl[key] = {'used_percentage': float(v['utilization']), 'resets_at': epoch(v.get('resets_at'))}
+    for item in d.get('limits') or []:
+        model = ((item.get('scope') or {}).get('model') or {}).get('display_name')
+        if item.get('kind') == 'weekly_scoped' and model and (item.get('percent') is not None):
+            key = 'seven_day_' + re.sub('[^a-z0-9]+', '_', model.lower()).strip('_')
+            rl[key] = {'used_percentage': float(item['percent']), 'resets_at': epoch(item.get('resets_at'))}
+    return rl
+
+def main():
+    show = '--print' in sys.argv
+    try:
+        conf = json.load(open(STATE + '/accounts.json'))
+    except Exception:
+        return
+    accts = conf.get('accounts') or []
+    default = sys.argv[sys.argv.index('--default') + 1] if '--default' in sys.argv[:-1] else None
+    os.makedirs(OUT, exist_ok=True)
+    ua = 'tower-of-agents/0.1 (usage display)'
+    for a in accts:
+        aid = a['id']
+        svc = keychain_service(aid, default)
+        if not svc:
+            show and print(aid, 'no full sign-in')
+            continue
+        o = read_oauth(svc)
+        if not o.get('accessToken'):
+            show and print(aid, 'no sign-in in the keychain')
+            continue
+        if (o.get('expiresAt') or 0) / 1000 < time.time() + 60 and aid != default:
+            o = renewed(aid, svc) or o
+        if (o.get('expiresAt') or 0) / 1000 < time.time() + 60:
+            show and print(aid, 'sign-in expired, waits for a session on it')
+            continue
+        req = urllib.request.Request(URL, headers={'Authorization': 'Bearer ' + o['accessToken'], 'User-Agent': ua, 'anthropic-beta': 'oauth-2025-04-20'})
+        try:
+            d = json.load(urllib.request.urlopen(req, timeout=15))
+        except urllib.error.HTTPError as e:
+            show and print(aid, 'http', e.code)
+            continue
+        except Exception as e:
+            show and print(aid, 'error', type(e).__name__)
+            continue
+        rec = {'at': time.time(), 'account': aid, 'source': 'usage-api', 'rate_limits': rate_limits(d)}
+        p = '%s/%s.json' % (OUT, aid)
+        json.dump(rec, open(p + '.tmp', 'w'))
+        os.replace(p + '.tmp', p)
+        show and print(aid, {k: v['used_percentage'] for k, v in rec['rate_limits'].items()})
+if __name__ == '__main__':
+    main()

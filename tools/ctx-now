@@ -1,0 +1,18 @@
+#!/bin/bash
+sid="${1:-$CLAUDE_CODE_SESSION_ID}"
+f=$(ls ~/.claude/projects/*/"$sid".jsonl 2>/dev/null | head -1)
+[ -z "$f" ] && { echo "no transcript for $sid" >&2; exit 1; }
+tail -c 3000000 "$f" | python3 -c '
+import sys, json
+last = None
+for line in sys.stdin:
+    if "\"usage\"" not in line and "compact_boundary" not in line: continue
+    try: d = json.loads(line)
+    except Exception: continue
+    if d.get("subtype") == "compact_boundary":
+        last = (d.get("compactMetadata") or {}).get("postTokens", 0) + 30000
+    elif d.get("type") == "assistant" and not d.get("isSidechain"):
+        u = d["message"].get("usage") or {}
+        last = u.get("input_tokens",0) + u.get("cache_read_input_tokens",0) + u.get("cache_creation_input_tokens",0)
+print(f"{last//1000}k" if last is not None else "unknown")
+'

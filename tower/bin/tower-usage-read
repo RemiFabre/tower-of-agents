@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""tower-usage-read"""
+import json, os, re, subprocess, sys, time
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMUX = os.environ.get('TOWER_TMUX_BIN', '/opt/homebrew/bin/tmux')
+SOCK = 'tower-of-agents-usage'
+NAME = 'tower-usage'
+CLAUDE = os.path.expanduser('~/.local/bin/claude')
+OUT = HERE + '/state/usage/model_readings.jsonl'
+
+def t(*a, **k):
+    return subprocess.run([TMUX, '-L', SOCK, *a], capture_output=True, text=True, timeout=15, **k)
+
+def screen():
+    return t('capture-pane', '-p', '-t', 'u', '-S', '-200').stdout
+
+def wait(pred, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        s = screen()
+        if pred(s):
+            return s
+        time.sleep(0.5)
+    return None
+
+def parse(s):
+    lines = [l.strip() for l in s.splitlines() if l.strip()]
+    out = []
+    for i, l in enumerate(lines):
+        m = re.match('^Current (week|session)(?: \\(([^)]+)\\))?$', l)
+        if not m:
+            continue
+        pct = next((int(x.group(1)) for x in (re.search('(\\d+)% used', y) for y in lines[i + 1:i + 3]) if x), None)
+        resets = next((y for y in lines[i + 1:i + 4] if y.startswith('Resets')), '')
+        if pct is not None:
+            out.append(('session' if m.group(1) == 'session' else m.group(2) or 'all models', pct, resets))
+    return out
+
+def main(dry):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE') and k not in ('TMUX', 'TMUX_PANE')}
+    t('kill-server')
+    r = subprocess.run([TMUX, '-L', SOCK, 'new-session', '-d', '-s', 'u', '-x', '110', '-y', '60', 'cd %s && exec %s --model claude-haiku-5-5 -n %s' % (HERE, CLAUDE, NAME)], env=env, capture_output=True, text=True)
+    if r.returncode:
+        print('could not start:', r.stderr.strip())
+        return 1
+    try:
+        if not wait(lambda s: '❯' in s, 40):
+            print('no prompt')
+            return 1
+        t('send-keys', '-t', 'u', '/usage')
+        time.sleep(0.8)
+        t('send-keys', '-t', 'u', 'Enter')
+        s = wait(lambda s: '% used' in s and 'Current week' in s, 25)
+        if not s:
+            print('no usage screen')
+            return 1
+        time.sleep(1.5)
+        found = parse(screen())
+        t('send-keys', '-t', 'u', 'Escape')
+    finally:
+        t('kill-server')
+    if not found:
+        print('nothing read')
+        return 1
+    now = round(time.time())
+    for label, pct, resets in found:
+        print('%s: %d%% %s' % (label, pct, resets))
+        if dry:
+            continue
+        model = 'all' if label == 'all models' else label.split()[0].lower()
+        with open(OUT, 'a') as f:
+            f.write(json.dumps({'at': now, 'model': model, 'pct': pct, 'window': 'five_hour' if label == 'session' else 'seven_day', 'source': 'usage screen', 'resets': resets}) + '\n')
+    return 0
+if __name__ == '__main__':
+    sys.exit(main('--dry' in sys.argv))

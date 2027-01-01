@@ -1,0 +1,27 @@
+#!/bin/bash
+LOGDIR="$HOME/Library/Logs/claude-compactions"
+input=$(cat)
+HOOK_INPUT="$input" LOGDIR="$LOGDIR" /usr/bin/python3 - <<'PY' 2>/dev/null
+import json, os, time
+d = json.loads(os.environ.get("HOOK_INPUT") or "{}")
+ev = d.get("hook_event_name", "")
+if ev == "SessionStart":
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext":
+        "Your context was just compacted. Before your next action, re-read your project's notes or "
+        "handoff file, then check the pages you own, your background jobs and any reply you owe."}}))
+elif ev == "PostCompact":
+    logdir = os.environ["LOGDIR"]
+    os.makedirs(logdir, exist_ok=True)
+    now = time.time()
+    sid = d.get("session_id", "unknown")
+    summary = d.get("compact_summary") or ""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    if summary:
+        with open(os.path.join(logdir, f"{stamp}_{sid[:8]}.md"), "w") as f:
+            f.write(summary)
+    with open(os.path.join(logdir, "compactions.jsonl"), "a") as f:
+        f.write(json.dumps({"at": int(now), "local": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+                            "session_id": sid, "cwd": d.get("cwd"), "trigger": d.get("trigger"),
+                            "summary_chars": len(summary)}) + "\n")
+PY
+exit 0

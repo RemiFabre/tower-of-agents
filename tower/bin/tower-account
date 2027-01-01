@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+SERVICE="Session Tower: Claude account"
+CLAUDE="${TOWER_CLAUDE:-$HOME/.local/bin/claude}"
+ACCTS="$HERE/state/accounts.json"
+PICK="$HOME/tower-of-agents/tools/pick_account.py"
+
+SHARED="CLAUDE.md settings.json settings.local.json skills plugins projects sessions history.jsonl file-history shell-snapshots session-env jobs paste-cache debug downloads chrome state stats-cache.json telemetry cache feedback todos agents commands"
+cfgdir() { echo "$HERE/state/accounts/$1/config"; }
+make_cfg() {
+  local d; d="$(cfgdir "$1")"; mkdir -p "$d/backups"
+  for e in $SHARED; do [[ -e "$HOME/.claude/$e" && ! -e "$d/$e" && ! -L "$d/$e" ]] && ln -s "$HOME/.claude/$e" "$d/$e"; done
+  [[ -f "$d/.claude.json" ]] || printf '{"hasCompletedOnboarding": true}\n' > "$d/.claude.json"
+}
+is_full() {
+  /usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if (d.get("oauthAccount") or {}).get("accountUuid") else 1)' "$(cfgdir "$1")/.claude.json" 2>/dev/null
+}
+ids() { /usr/bin/python3 -c 'import json,sys; [print(a["id"]) for a in json.load(open(sys.argv[1]))["accounts"]]' "$ACCTS"; }
+known() { ids | grep -qx -- "$1"; }
+has_token() { security find-generic-password -s "$SERVICE" -a "$1" >/dev/null 2>&1; }
+is_default() {
+  curl -s -m 3 http://127.0.0.1:${TOWER_PORT:-7788}/api/sessions | /usr/bin/python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if any(a.get("default") and a["id"] == sys.argv[1] for a in d.get("usage_accounts") or []) else 1)' "$1" 2>/dev/null
+}
+
+case "${1:-}" in
+  list)
+    for id in $(ids); do
+      t="no token"; has_token "$id" && t="token stored"
+      d=""; is_default "$id" && d=" (Claude Code's default login)"
+      echo "$id: $t$d"
+    done ;;
+  has)
+    id="${2:-}"; known "$id" || exit 2
+    is_full "$id" || has_token "$id" || is_default "$id" ;;
+  full)
+    id="${2:-}"; known "$id" || exit 2
+    is_full "$id" ;;
+  cfg)
+    id="${2:-}"; known "$id" || exit 2
+    cfgdir "$id" ;;
+  login)
+    id="${2:-}"; known "$id" || { echo "Unknown account: $id (state/accounts.json)"; exit 2; }
+    [[ -t 0 ]] || { echo "Run it in a terminal: it needs you to sign in."; exit 2; }
+    make_cfg "$id"
+    email="$(security find-generic-password -s "$SERVICE email" -a "$id" -w 2>/dev/null)"
+    label="$(/usr/bin/python3 -c 'import json,sys; print(next((a.get("label") or a["id"]) for a in json.load(open(sys.argv[1]))["accounts"] if a["id"] == sys.argv[2]))' "$ACCTS" "$id")"
+    echo "Signing in $label. Your browser opens the Claude sign-in page${email:+ with its address filled in}."
+    echo "1. Before clicking Authorize, check the account it shows. If it is another one, switch account on that page."
+    echo "2. If it asks which organization, pick the one this account belongs to."
+    echo "3. If a code is shown instead, paste it here."
+    CLAUDE_CONFIG_DIR="$(cfgdir "$id")" env -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_OAUTH_TOKEN \
+      "$CLAUDE" auth login --claudeai ${email:+--email "$email"}
+    email=""
+    bad="$(/usr/bin/python3 - "$HERE" "$id" "$SERVICE email" <<'PY2'
+import glob, json, os, subprocess, sys
+here, me, svc = sys.argv[1], sys.argv[2], sys.argv[3]
+def oa(p):
+    try: return json.load(open(p)).get('oauthAccount') or {}
+    except Exception: return {}
+mine = oa('%s/state/accounts/%s/config/.claude.json' % (here, me))
+key = lambda a: (a.get('accountUuid'), a.get('organizationUuid'))
+if not mine.get('accountUuid'):
+    print('not signed in'); sys.exit()
+want = subprocess.run(['security', 'find-generic-password', '-s', svc, '-a', me, '-w'], capture_output=True, text=True).stdout.strip()
+if want and (mine.get('emailAddress') or '').lower() != want.lower():
+    print('signed in with another address'); sys.exit()
+others = {'the default login': oa(os.path.expanduser('~/.claude.json'))}
+for p in glob.glob(here + '/state/accounts/*/config/.claude.json'):
+    a = p.split('/')[-3]
+    if a != me: others[a] = oa(p)
+print(next(('the same subscription as ' + k for k, v in others.items() if v.get('accountUuid') and key(v) == key(mine)), ''))
+PY2
+)"
+    if [[ -n "$bad" ]]; then
+      /usr/bin/python3 -c 'import json,sys; p=sys.argv[1]; j=json.load(open(p)); j.pop("oauthAccount",None); json.dump(j,open(p,"w"),indent=2)' "$(cfgdir "$id")/.claude.json"
+      echo "Not kept: $bad. Switch account on the Claude page in your browser, then press the button again."
+      exit 1
+    fi
+    CLAUDE_CONFIG_DIR="$(cfgdir "$id")" env -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_OAUTH_TOKEN "$CLAUDE" auth status --json 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+raw = sys.stdin.read(); d = json.loads(raw[raw.find("{"):] or "{}")
+print("%s: %s, plan %s, organization %s" % (sys.argv[1], "signed in" if d.get("loggedIn") else "NOT signed in",
+      d.get("planTier") or d.get("subscriptionType"), (d.get("orgId") or "?")[:8]))' "$id"
+    echo "You can close this window." ;;
+  add)
+    id="${2:-}"; known "$id" || { echo "Unknown account: $id (state/accounts.json)"; exit 2; }
+    [[ -t 0 ]] || { echo "Run it in a terminal: it needs you to sign in."; exit 2; }
+    echo "Sign in with the account you call \"$id\" in the browser that opens (log out of the other one there first if needed)."
+    tmp="$(mktemp -t tower-account)"; chmod 600 "$tmp"
+    env -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_OAUTH_TOKEN script -q "$tmp" "$CLAUDE" setup-token
+    tok="$(/usr/bin/python3 - "$tmp" <<'PY'
+import re, sys
+raw = open(sys.argv[1], 'rb').read().decode('utf-8', 'ignore')
+raw = re.sub(r'\x1b\[\d*C', ' ', raw)
+raw = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b.', '', raw).replace('\r', '').replace('\n', '')
+m = re.findall(r'sk-ant-oat01-[0-9A-Za-z_-]{95}(?![0-9A-Za-z_-])|sk-ant-oat[0-9A-Za-z_-]{20,}', raw)
+print(max(m, key=len) if m else '')
+PY
+)"
+    rm -f "$tmp"
+    if [[ -z "$tok" ]]; then
+      read -r -s -p "I did not catch the token. Paste it here (it stays hidden): " tok; echo
+    fi
+    printf '\033[2J\033[3J\033[H'
+    [[ -n "$tok" ]] || { echo "No token, nothing stored."; exit 1; }
+    security add-generic-password -U -s "$SERVICE" -a "$id" -w "$tok" || { echo "The keychain refused it."; exit 1; }
+    tok=""
+    echo "Stored for $id."; "$0" check "$id" && "$0" probe "$id" ;;
+  probe)
+    id="${2:-}"; has_token "$id" || { echo "$id: no token stored"; exit 1; }
+    out="$(cd "$HERE" && CLAUDE_CODE_OAUTH_TOKEN="$(security find-generic-password -s "$SERVICE" -a "$id" -w)" \
+      env -u CLAUDE_CODE_CHILD_SESSION "$CLAUDE" -p --model claude-haiku-5-5 'Reply with the single word: ok' 2>&1 | tail -1)"
+    if [[ "$out" == *ok* ]]; then echo "$id: works (a real call answered)"; else echo "$id: REFUSED: ${out:0:160}"; exit 1; fi ;;
+  check)
+    id="${2:-}"; has_token "$id" || { echo "$id: no token stored"; exit 1; }
+    CLAUDE_CODE_OAUTH_TOKEN="$(security find-generic-password -s "$SERVICE" -a "$id" -w)" \
+      env -u CLAUDE_CODE_CHILD_SESSION "$CLAUDE" auth status --json 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit("%s: Claude Code did not answer" % sys.argv[1])
+print("%s: %s, %s, plan %s" % (sys.argv[1], "signed in" if d.get("loggedIn") else "NOT signed in", d.get("authMethod"),
+                                d.get("planTier") or d.get("subscriptionType") or "not shown"))
+sys.exit(0 if d.get("loggedIn") else 1)' "$id" ;;
+  auto)
+    curl -s -m 3 http://127.0.0.1:${TOWER_PORT:-7788}/api/sessions | /usr/bin/python3 -c '
+import json, subprocess, sys
+here, pick = sys.argv[1], sys.argv[2]
+accts = json.load(sys.stdin).get("usage_accounts") or []
+import os, time
+def lims(r):
+    return [{"key": k, "label": k.replace("_", " "), "used": float(v["used_percentage"]), "resets_at": v.get("resets_at"),
+             "stale": bool(v.get("resets_at") and v["resets_at"] < time.time())}
+            for k, v in (r.get("rate_limits") or {}).items() if isinstance(v, dict) and v.get("used_percentage") is not None]
+for a in accts:
+    for sub in ("by-account", "api"):
+        try:
+            r = json.load(open("%s/state/usage/%s/%s.json" % (here, sub, a["id"])))
+        except Exception:
+            continue
+        if r.get("at", 0) > (a.get("at") or 0):
+            a["at"], a["limits"] = r["at"], lims(r)
+        elif sub == "api" and time.time() - r.get("at", 0) < 3600:
+            have = {l["key"] for l in a.get("limits") or []}
+            a["limits"] = (a.get("limits") or []) + [l for l in lims(r) if l["key"] not in have]
+args = sys.argv[3:]
+model = args[args.index("--model") + 1] if "--model" in args[:-1] else None
+ok = [a for a in accts if subprocess.run([here + "/bin/tower-account", "has", a["id"]]).returncode == 0]
+if not ok:
+    sys.exit(1)
+try:
+    kind = (["--kind", "move-cold" if "--cold" in args else "move"] if "--move" in args else []) + (["--kind", "secretary"] if "--secretary" in args else [])
+    r = subprocess.run(["/usr/bin/python3", pick] + kind[-2:] + (["--model", model] if model else []),
+                       input=json.dumps(ok), capture_output=True, text=True, timeout=20)
+    print(json.loads(r.stdout)["account"])
+except Exception:
+    print(next((a["id"] for a in ok if a.get("default")), ok[0]["id"]))' "$HERE" "$PICK" "${@:2}" ;;
+  chrome)
+    f="$HERE/state/accounts/chrome.json"
+    if [[ -z "${2:-}" ]]; then
+      a="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("account") or "")' "$f" 2>/dev/null)"
+      if [[ -n "$a" ]]; then echo "$a"; else for id in $(ids); do is_default "$id" && { echo "$id"; break; }; done; fi
+    elif [[ "$2" == default ]] || is_default "$2"; then
+      rm -f "$f"; echo "their Chrome: paired with the default login"
+    else
+      known "$2" || { echo "unknown account $2" >&2; exit 2; }
+      /usr/bin/python3 -c 'import json, sys, time
+json.dump({"account": sys.argv[2], "at": time.time(), "why": " ".join(sys.argv[3:])}, open(sys.argv[1], "w"), indent=1)' "$f" "$2" "${@:3}"
+      echo "their Chrome: paired with $2"
+    fi ;;
+  *)
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

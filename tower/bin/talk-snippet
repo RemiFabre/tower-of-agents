@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PORT="${TOWER_PORT:-7788}"
+SID="${CLAUDE_CODE_SESSION_ID:-}"; PROJECT=""; LINK_ONLY=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --sid) SID="${2:-}"; PROJECT=""; shift 2 ;;
+    --project) PROJECT="${2:-}"; SID=""; shift 2 ;;
+    --link) LINK_ONLY=1; shift ;;
+    *) echo "unknown option $1" >&2; exit 1 ;;
+  esac
+done
+[[ -n "$SID" || -n "$PROJECT" ]] || { echo "no session: run from a Claude session, or give --sid <id> or --project <folder>" >&2; exit 1; }
+TOKEN_FILE="$HERE/state/talk.token"
+if [[ ! -s "$TOKEN_FILE" ]]; then
+  mkdir -p "$HERE/state"; umask 077
+  python3 -c "import secrets; print(secrets.token_urlsafe(24))" > "$TOKEN_FILE"
+fi
+TOKEN="$(head -n 1 "$TOKEN_FILE")"
+if [[ -n "$SID" ]]; then WHO="sid=$SID"; KEY="$SID"; else WHO="project=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" "$PROJECT")"; KEY="$WHO"; KEY="${KEY#project=}"; fi
+LINK="http://localhost:$PORT/focus/$KEY"
+if [[ "$LINK_ONLY" == 1 ]]; then echo "$LINK"; exit 0; fi
+echo "<script src=\"http://localhost:$PORT/talk.js?$WHO&token=$TOKEN\"></script>"
+echo "<!-- for a claude.ai artifact instead: <a href=\"$LINK\" target=\"_blank\">Talk to the agent</a> -->"

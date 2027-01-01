@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tower Agent</title>
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/fonts.css">
+<link rel="stylesheet" href="/tower.css">
+<style>
+
+html, body { height: 100%; }
+
+html, body { overflow-x: hidden; }
+body { padding: 0; display: flex; flex-direction: column; background: var(--ground); font-size: 13.5px; }
+.top { flex: none; padding: 12px 14px 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; align-items: stretch; gap: 5px; min-width: 0; }
+.top h1 { margin: 0; font: 700 19px/1.1 var(--display); letter-spacing: .03em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.state { align-self: flex-start; font: 600 11px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; padding: 4px 8px; border-radius: 2px; background: var(--idle-bg); color: var(--idle); }
+.state.working { background: var(--working-bg); color: var(--working); }
+.state.needs_you { background: var(--needs-bg); color: var(--needs); }
+.top .sub { font: 11px/1.3 var(--mono); color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+.top .sub .brain b { color: var(--ink); font-weight: 600; }
+.top .sub button { font: inherit; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+
+.top .ctx { margin-top: 6px; align-self: stretch; }
+.meter { position: relative; height: 6px; border-radius: 3px; background: var(--well); }
+.meter > i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--lvl); min-width: 3px; }
+.meter > u { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--muted); opacity: .45; }
+.meter > u.on { width: 2px; opacity: 1; background: var(--ink); top: -4px; bottom: -4px; }
+.ctxk .tag { color: var(--lvl); font-weight: 600; }
+.conv { flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+.msg { display: flex; flex-direction: column; gap: 3px; max-width: 100%; min-width: 0; }
+.msg .who { font: 500 10.5px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); display: flex; gap: 8px; }
+.msg .who time { letter-spacing: 0; text-transform: none; font-family: var(--mono); }
+
+.msg .who .got { color: var(--ok); }
+.msg .who .wait { color: var(--watch); }
+.msg .who .late { color: var(--crit); }
+.msg.me { align-items: flex-end; }
+.msg.me .body { background: color-mix(in oklab, var(--accent) 16%, var(--strip)); border: 1px solid color-mix(in oklab, var(--accent) 40%, var(--line)); border-radius: 8px 8px 2px 8px; padding: 7px 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 92%; color: var(--ink); }
+.msg.it .body { background: var(--strip); border-radius: 2px 8px 8px 8px; padding: 8px 11px; overflow-wrap: anywhere; color: var(--ink); min-width: 0; }
+.msg.it .body p { margin: 0 0 8px; } .msg.it .body p:last-child { margin-bottom: 0; }
+.msg.it .body pre { margin: 6px 0; padding: 7px 9px; background: var(--well); border-radius: 3px; overflow-x: auto; font: 12px/1.4 var(--mono); }
+.msg.it .body code { font: 12px var(--mono); background: var(--well); padding: 0 4px; border-radius: 2px; }
+.msg.it .body pre code { background: none; padding: 0; }
+.msg.it .body h4 { margin: 4px 0 6px; font: 600 15px var(--display); letter-spacing: .03em; }
+.msg.peer .body { font-size: 12px; color: var(--muted); padding: 0 2px; }
+.msg .tools { font: 11px var(--mono); color: var(--muted); }
+.working { font: 12px var(--mono); color: var(--working); display: flex; align-items: center; gap: 7px; }
+.working::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--working); animation: pulse 1.2s ease-in-out infinite; flex: none; }
+@keyframes pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .working::before { animation: none; } }
+.empty { color: var(--muted); padding: 8px 2px; line-height: 1.5; }
+
+.closedcard { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; padding: 12px 12px 14px; background: var(--strip); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 2px; }
+.closedcard h2 { margin: 0; font: 700 17px/1.15 var(--display); letter-spacing: .03em; }
+.closedcard p { margin: 0; color: var(--ink-2); line-height: 1.5; }
+.closedcard .cost { font-size: 12.5px; color: var(--muted); }
+.closedcard .err { font-size: 12.5px; color: var(--crit); }
+.closedcard .btn { align-self: flex-start; }
+.state.closed { background: var(--line); color: var(--ink-2); }
+.compose { flex: none; border-top: 1px solid var(--line); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 7px; background: var(--ground); }
+.quote { display: flex; gap: 8px; align-items: flex-start; background: var(--strip); border-left: 3px solid var(--accent); padding: 6px 8px; border-radius: 2px; font-size: 12.5px; color: var(--ink-2); }
+.quote span { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; font-style: italic; }
+.quote button { flex: none; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 2px; }
+.quote button:hover { color: var(--ink); }
+textarea { width: 100%; resize: none; min-height: 42px; max-height: 180px; font: 13.5px/1.45 var(--body); color: var(--ink); background: var(--strip); border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; }
+textarea:focus { outline: none; border-color: var(--accent); }
+.send { display: flex; align-items: center; gap: 10px; }
+.send .hint { flex: 1; font-size: 11px; color: var(--muted); }
+.send .err { flex: 1; font-size: 12px; color: var(--crit); }
+
+.screen { flex: none; border-top: 1px solid var(--line); padding: 7px 12px 8px; display: flex; flex-direction: column; gap: 5px; background: var(--strip); }
+.screen .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: 500 10.5px/1.2 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.screen .chip { letter-spacing: .04em; padding: 2px 6px; border-radius: 2px; border: 1px solid currentColor; }
+.screen .chip.empty { color: var(--ok); } .screen .chip.draft { color: var(--crit); } .screen .chip.other { color: var(--needs); }
+.screen .head button { margin-left: auto; text-transform: none; letter-spacing: 0; font: 600 11.5px var(--body); color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.screen .lines { max-height: 10em; overflow-y: auto; font: 10.5px/1.4 var(--mono); color: var(--ink-2); }
+.screen .lines div { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; }
+.screen .lines div.rule { min-height: 0; border-top: 1px solid var(--line); margin: 3px 0; }
+.screen .note { font-size: 11.5px; color: var(--crit); }
+
+.top { position: relative; }
+.top h1, .top .state { margin-right: 84px; }
+
+.size { position: absolute; top: 10px; right: 10px; display: flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.size button { width: 24px; height: 20px; display: grid; place-items: center; color: var(--muted); background: var(--strip); }
+.size button + button { border-left: 1px solid var(--line); }
+.size button[aria-pressed="true"] { background: color-mix(in oklab, var(--accent) 22%, var(--strip)); color: var(--ink); }
+.size svg { width: 14px; height: 10px; }
+body.term .conv, body.term .screen, body.term .compose { display: none; }
+</style>
+</head>
+<body>
+<div class="top" id="top"><h1>Agent</h1></div>
+<div class="conv" id="conv" aria-live="polite"><div class="boot" id="boot" role="status" hidden></div></div>
+<div class="screen" id="screen" hidden></div>
+<form class="compose" id="compose" autocomplete="off">
+  <div class="quote" id="quote" hidden><span></span><button type="button" id="unquote" aria-label="Remove the quoted passage" title="Remove the quoted passage">×</button></div>
+  <textarea id="text" rows="2" placeholder="Write to the agent about this page" aria-label="Your message to the agent"></textarea>
+  <div class="send"><span class="hint" id="hint">Enter sends, Shift Enter for a new line. It goes to the agent's terminal as your words.</span><button class="btn go" type="submit" id="go">Send</button></div>
+</form>
+<script src="/context.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const boot = { at: Date.now(), down: false, el: document.getElementById('boot') };
+boot.tick = () => {
+  if (!boot.el) return;
+  const s = Math.floor((Date.now() - boot.at) / 1000);
+  boot.el.hidden = s < 1 || !(page || sid || sec);
+  boot.el.innerHTML = boot.down
+    ? `<b>The Tower server is not answering yet</b> <span class="num">${s} s</span><br>It is probably restarting; this comes back by itself.`
+    : `<b>Loading</b> <span class="num">${s} s</span><br>Just after a restart, the Tower first reads every session once: about 15 seconds.`;
+};
+boot.timer = setInterval(boot.tick, 500);
+boot.done = () => { if (!boot.el) return; clearInterval(boot.timer); boot.el.remove(); boot.el = null; };
+
+const pctOf = l => !l ? '' : l.pct < 0.05 ? 'under 0.1%' : (l.pct < 10 ? l.pct.toFixed(1) : Math.round(l.pct)) + '%';
+const ago = ts => { const m = Math.max(0, Math.round((Date.now() / 1000 - ts) / 60)); return m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; };
+let resuming = null;
+function closedCard(c) {
+  const name = c.name || c.title || 'its agent', k = Math.round((c.context || 0) / 1000);
+  let act;
+  if (c.host_label) act = `<p>It ran on the ${esc(c.host_label)}, so it resumes there, not here.</p>`;
+  else if (!c.resumable) act = `<p>It cannot be resumed: its folder is gone (${esc(c.cwd || 'unknown')}).</p>`;
+  else if (resuming && resuming.sid === c.sid && !resuming.err) act = `<button type="button" class="btn go" disabled>Starting ${esc(name)}…</button><p class="cost">Its terminal appears here in a few seconds.</p>`;
+  else act = `<button type="button" class="btn go" id="resume">Resume ${esc(name)}</button>` + (resuming && resuming.sid === c.sid && resuming.err ? `<p class="err">${esc(resuming.err)}</p>` : '');
+  const cost = c.wake_cost != null ? `: about ${money(c.wake_cost)}${c.wake_limit ? ', ' + pctOf(c.wake_limit) + ' of your 5 hour limit' : ''}${c.warm ? ', less than usual because its cache is still warm' : ''}` : '';
+  return `<div class="closedcard"><h2>Its agent is closed</h2>`
+    + `<p>${esc(c.title || name)}${c.last ? ', last active ' + ago(c.last) : ''}. The page stays as it is.</p>${act}`
+    + `<p class="cost">Resuming is free: nothing is sent until you write to it. Your first message then rereads its whole conversation once${k ? ', about ' + k + 'k tokens' : ''}${cost}. After that it costs what any agent costs.${k >= 800 ? ' It is close to its memory limit, so it will soon need a compaction or a fresh start.' : ''}</p></div>`;
+}
+
+const dayTime = (t, now = Date.now() / 1000) => {
+  const d = new Date(t * 1000), n = new Date(now * 1000), mid = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((mid(n) - mid(d)) / 864e5), hm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const date = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return days <= 0 ? 'today ' + hm : days === 1 ? 'yesterday ' + hm : days < 7 ? days + ' days ago, ' + date + ' ' + hm : date + ' ' + hm;
+};
+const clock = ts => ts ? dayTime(ts) : '';
+
+function rich(text) {
+  return String(text).split(/```[^\n]*\n?/).map((p, i) => i % 2 ? `<pre><code>${esc(p.replace(/\n$/, ''))}</code></pre>`
+    : p.split(/\n{2,}/).filter(x => x.trim()).map(b => {
+      const h = b.match(/^#{1,6}\s+(.+)$/), inline = s => esc(s).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+      return h ? `<h4>${inline(h[1])}</h4>` : `<p>${inline(b).replace(/\n/g, '<br>')}</p>`;
+    }).join('')).join('');
+}
+const params = new URLSearchParams(location.search);
+let page = params.get('page') || '', sid = params.get('sid') || '', sec = params.get('secretary') === '1', data = null, quote = '', open = true, lastFinal = '', pending = null, build = null, told = '', toldTerm = '';
+
+const inApp = !!(window.webkit && webkit.messageHandlers && webkit.messageHandlers.tower);
+let mode = 'conversation', termAvail = false;
+
+let size = 'normal';
+const box = x => `<svg viewBox="0 0 14 10" aria-hidden="true"><rect x=".6" y=".6" width="12.8" height="8.8" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="${x}" y=".6" width="${13.4 - x}" height="8.8" fill="currentColor"/></svg>`;
+const SIZES = [['normal', 'Usual size', box(9.5)], ['wide', 'Wide, about 110 columns', box(6)], ['full', 'The whole Tower window', box(.6)]];
+window.agentSize = k => { if (k !== size) { size = k; render(); } };
+const tell = m => { try { webkit.messageHandlers.tower.postMessage(m); } catch (e) {} };
+
+function said(t) {
+  let s = String(t.text || '').replace(/<\/?pasted_content[^>]*>/g, '').trim(), voice = t.kind === 'voice';
+  s = s.replace(/^\[(Dictated by the user[^\]]*|Voice[^\]]*)\]\s*/, () => { voice = true; return ''; });
+  s = s.replace(/^\[the user, typed in the Tower page reader[^\]]*\]\n?/, '');
+  if (voice) s = s.replace(/^[\s\S]*?The user’s words follow verbatim:\s*/, '');
+  return { s: s.trim(), voice };
+}
+
+function brain(d) {
+  const b = d.live && d.brain || {};
+  const m = b.model || (b.model_id || '').replace(/^claude-/, '');
+  if (!m) return '';
+  return `<span class="brain" title="${esc((b.model_id || m) + (b.effort ? ', effort ' + b.effort : ', effort not reported yet'))}"><b>${esc(m)}</b>${b.effort ? ' · ' + esc(b.effort) : ''}${d.host_label ? ' · on the ' + esc(d.host_label) : ''}</span>`;
+}
+function render() {
+  if (!data) return;
+  const st = data.state || '';
+  $('#top').innerHTML = (data.live ? `<span class="state ${esc(st)}">${esc(st.replace('_', ' ') || 'idle')}</span>` : data.closed ? '<span class="state closed">closed</span>' : '')
+    + (sec ? `<h1 title="${esc(data.name || '')}">The secretary</h1>` : `<h1 title="${esc(data.session || '')}">${esc(data.session || 'No agent')}</h1>`)
+    + `<div class="sub">${brain(data)}${sec ? (data.name ? '<span>' + esc(data.name) + '</span>' : '') : data.page ? '<span>' + esc(data.page.title || '') + '</span>' : ''}${data.live && data.can_talk && !(inApp && termAvail) ? '<button type="button" id="term">its terminal</button>' : ''}${sec && page ? '<button type="button" id="back">back to the page and its agent</button>' : ''}</div>`
+    + (data.live && data.rotation ? `<div class="ctx">${ctxCell(data)}</div>` : '')
+    + (inApp && !sec ? `<div class="size" role="group" aria-label="Pane size">${SIZES.map(([k, label, icon]) => `<button type="button" data-size="${k}" aria-pressed="${size === k}" title="${label}" aria-label="${label}">${icon}</button>`).join('')}</div>` : '');
+  const conv = $('#conv'), atEnd = conv.scrollHeight - conv.scrollTop - conv.clientHeight < 40;
+  let html = '';
+  if (!data.live && sec) html = '<div class="empty">No secretary is running right now.</div>';
+  else if (!data.live && data.closed) html = closedCard(data.closed);
+  else if (!data.live) html = `<div class="empty">The session that made this page is not running any more. The page stays in your list; to talk about it, ask the secretary to resume that session.</div>`;
+  else if (!data.turns.length) html = '<div class="empty">Nothing said in this session yet that the panel can show.</div>';
+  for (const t of data.turns || []) {
+    if (t.kind === 'you' || t.kind === 'voice') { const w = said(t); html += `<div class="msg me"><span class="who">${w.voice ? 'You, by voice' : 'You'}<time>${clock(t.ts)}</time><span class="got" title="${t.queued ? 'It took this in while it was working' : 'This is in its conversation'}">✓ received</span></span><div class="body">${esc(w.s)}</div></div>`; }
+    else if (t.kind === 'agent') html += `<div class="msg peer"><span class="who">From ${esc(t.who || 'another agent')}<time>${clock(t.ts)}</time></span><div class="body">${esc(t.text.slice(0, 220))}${t.text.length > 220 ? '…' : ''}</div></div>`;
+    if (t.final) html += `<div class="msg it"><span class="who">Agent<time>${clock(t.ts)}</time></span><div class="body">${rich(t.final)}</div>${t.tools ? `<span class="tools">${t.tools} tool call${t.tools === 1 ? '' : 's'} before this answer</span>` : ''}</div>`;
+  }
+  if (pending) {
+
+    const term = data.term || {}, chk = term.check || {};
+    const inLine = pending.typed && (data.queued || []).some(q => q.ts >= pending.at - 5 && q.text.includes(pending.match));
+    const stuck = pending.typed && ((term.state === 'draft' && sq(term.text).includes(sq(pending.match))) || (chk.state === 'stuck' && chk.at * 1000 >= pending.typed - 1000));
+    const late = pending.typed && !inLine && st !== 'working' && Date.now() - pending.typed > 30000;
+    const label = !pending.typed ? 'sending…' : stuck ? 'typed but not sent: still in its prompt line' : inLine ? 'waiting in line: it takes it after its current step'
+      : late ? 'not in its conversation yet: look at its terminal' : st === 'working' ? 'in its terminal: it reads it after its current step' : 'in its terminal';
+    html += `<div class="msg me"><span class="who">You<span class="${stuck || late ? 'late' : 'wait'}">${label}</span></span><div class="body">${esc(pending.show)}</div></div>`;
+  }
+  if (data.live && st === 'working') html += `<div class="working">${esc(data.latest || 'working')}</div>`;
+  if (conv.dataset.h !== html) { conv.innerHTML = html; conv.dataset.h = html; if (atEnd || pending) conv.scrollTop = conv.scrollHeight; }
+  const can = data.live && data.can_talk;
+  $('#text').disabled = $('#go').disabled = !can;
+  $('#compose').style.display = !data.live && data.closed ? 'none' : '';
+
+  if (told !== page + '|' + can) { told = page + '|' + can; tell({ agentCan: !!can, page }); }
+
+  const tm = (data.live && data.tmux) || null;
+  if (toldTerm !== page + '|' + tm + '|' + sec) { toldTerm = page + '|' + tm + '|' + sec; tell({ tmux: tm, page, secretary: sec }); }
+  if (!can && data.live) $('#hint').textContent = 'This session has no terminal window to type into.';
+  renderScreen();
+}
+const sq = t => String(t || '').replace(/\s+/g, '');
+
+function renderScreen() {
+  const el = $('#screen'), t = data && data.live ? data.term : null;
+  if (!t) { el.hidden = true; el.dataset.h = ''; el.innerHTML = ''; return; }
+
+  const sure = !!(data && data.tmux);
+  const chip = t.state === 'empty' ? ['empty', 'prompt line empty'] : t.state === 'draft' ? ['draft', sure ? 'typed, not sent' : 'a line in its box (maybe a suggestion)'] : ['other', 'a question or a menu is open'];
+  const chk = t.check || {}, fresh = chk.at && Date.now() / 1000 - chk.at < 120;
+  const note = fresh && chk.state === 'stuck' ? 'Your last message stayed in its prompt line, even after Enter was pressed again.'
+    : fresh && chk.state === 'other' ? 'After your last message: ' + chk.note + '.' : '';
+  const html = `<div class="head">Its terminal<span class="chip ${chip[0]}">${chip[1]}</span>`
+    + (t.state === 'draft' && sure ? '<button type="button" data-enter>Send this line</button>' : t.state === 'other' ? '<button type="button" data-go>Answer it there</button>' : '') + '</div>'
+
+    + `<div class="lines">${(t.lines || []).map(l => /^\s*─{6,}\s*$/.test(l) ? '<div class="rule"></div>' : `<div>${esc(l.trimEnd().replace(/ {3,}/g, '  '))}</div>`).join('')}</div>`
+    + (note ? `<div class="note">${esc(note)}</div>` : '');
+  el.hidden = false;
+  if (el.dataset.h === html) return;
+  el.innerHTML = html; el.dataset.h = html;
+  const box = el.querySelector('.lines'); box.scrollTop = box.scrollHeight;
+}
+$('#screen').addEventListener('click', async e => {
+  if (e.target.closest('[data-go]')) return fetch('/api/focus', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid: data.sid }) });
+  if (!e.target.closest('[data-enter]') || !data?.term) return;
+  const r = await fetch('/api/agent/enter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid: data.sid, text: data.term.text }) });
+  const j = await r.json().catch(() => ({}));
+  $('#hint').innerHTML = r.ok ? 'Sent the line in its terminal.' : `<span class="err">${esc(j.error || 'Not sent')}</span>`;
+  setTimeout(refresh, 700);
+});
+async function refresh() {
+  if (!page && !sid && !sec) return;
+  try {
+
+    const q = sec ? 'secretary=1&page=' + encodeURIComponent(page) : page ? 'page=' + encodeURIComponent(page) : 'sid=' + encodeURIComponent(sid);
+    data = await (await fetch('/api/agent?' + q, { cache: 'no-store' })).json();
+    boot.done();
+    GRAVITY_MAX = data.gravity_max || GRAVITY_MAX;
+
+    if (build && data.build !== build && !$('#text').value.trim() && !pending) return location.replace('/agent?' + q);
+    build = data.build;
+    const fin = (data.turns || []).filter(t => t.final).map(t => t.ts).pop() || '';
+    if (pending && (data.turns || []).some(t => (t.kind === 'you' || t.kind === 'voice') && t.ts >= pending.at - 5 && t.text.includes(pending.match))) pending = null;
+    render();
+    if (open && page && !sec && fin && fin !== lastFinal) { lastFinal = fin; fetch('/api/agent/seen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page }) }); }
+  } catch (e) {}
+}
+function setQuote(q) {
+  quote = (q || '').trim();
+  $('#quote').hidden = !quote;
+  $('#quote span').textContent = quote ? '“' + quote + '”' : '';
+}
+function grow() { const t = $('#text'); t.style.height = 'auto'; t.style.height = Math.min(180, t.scrollHeight + 2) + 'px'; }
+$('#text').addEventListener('input', grow);
+$('#text').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#compose').requestSubmit(); } });
+$('#unquote').addEventListener('click', () => { setQuote(''); $('#text').focus(); });
+$('#compose').addEventListener('submit', async e => {
+  e.preventDefault();
+  const text = $('#text').value.trim();
+  if (!text || !data?.live) return;
+  $('#go').disabled = true; pending = { show: (quote ? '“' + quote + '”\n' : '') + text, match: text.slice(0, 40), at: Date.now() / 1000, typed: 0 }; render();
+  try {
+    const r = await fetch('/api/agent/say', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: sec ? '' : page, sid: data.sid, text, quote }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Not sent');
+    $('#text').value = ''; grow(); setQuote('');
+    if (pending) { pending.typed = Date.now(); render(); }
+    $('#hint').textContent = (j.note || 'Typed into its terminal, with Enter.') + ' The answer shows here.';
+  } catch (err) {
+    pending = null; render();
+    $('#hint').innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  }
+  $('#go').disabled = false;
+  setTimeout(refresh, 800);
+});
+$('#top').addEventListener('click', async e => {
+  const z = e.target.closest('[data-size]');
+  if (z) return tell({ size: z.dataset.size });
+  if (e.target.id === 'back') return inApp ? tell({ secretary: false }) : agentShow(page, '', false);
+  if (e.target.id !== 'term') return;
+  await fetch('/api/focus', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid: data.sid }) });
+});
+
+window.agentShow = (url, id, s) => { s = !!s; if (url !== page || (id && id !== sid) || s !== sec) { page = url || ''; sid = id || ''; sec = s; data = null; lastFinal = ''; $('#conv').dataset.h = ''; $('#conv').innerHTML = ''; } open = true; refresh(); };
+$('#conv').addEventListener('click', async e => {
+  if (e.target.id !== 'resume' || !data || !data.closed) return;
+  const sid = data.closed.sid;
+  resuming = { sid }; render();
+  const post = async (u, b) => {
+    const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'It did not resume.');
+    return j;
+  };
+  try { const p = await post('/api/resume/prepare', { sid }); await post('/api/resume', { sid, ticket: p.ticket }); }
+  catch (err) { resuming = { sid, err: err.message }; }
+  render();
+});
+window.agentAsk = q => { setQuote(q); const t = $('#text'); t.focus(); };
+window.agentOpen = v => { open = v; if (v) refresh(); };
+window.agentFocus = () => $('#text').focus();
+
+window.agentMode = (m, avail) => {
+  const was = mode + termAvail;
+  mode = m; termAvail = !!avail;
+  document.body.classList.toggle('term', m === 'terminal');
+  if (was !== mode + termAvail) render();
+  tellHead();
+};
+let toldHead = 0;
+function tellHead() { const h = Math.ceil($('#top').getBoundingClientRect().height); if (inApp && h !== toldHead) { toldHead = h; tell({ head: h }); } }
+if (inApp) new ResizeObserver(tellHead).observe($('#top'));
+
+window.agentPaste = text => {
+  const t = $('#text');
+  t.focus();
+  if (!document.execCommand('insertText', false, text)) t.setRangeText(text, t.selectionStart, t.selectionEnd, 'end');
+  grow();
+};
+setQuote(params.get('quote') || '');
+refresh();
+setInterval(() => { if (open) refresh(); }, 2000);
+</script>
+</body>
+</html>

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Session Reader</title>
+<link rel="icon" href="/icon-192.png">
+<meta name="theme-color" content="#0D141A">
+<link rel="stylesheet" href="/fonts.css">
+<link rel="stylesheet" href="/tower.css">
+<style>
+h1 { font-size: 26px; letter-spacing: .02em; text-transform: none; max-width: 40ch; }
+.facts { display: flex; flex-wrap: wrap; gap: 6px 26px; }
+.facts div { display: flex; flex-direction: column; }
+.facts b { font: 600 20px/1 var(--display); font-variant-numeric: tabular-nums; }
+.facts span { font: 500 11px/1.3 var(--body); color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+.ask { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 12px; border-left: 2px solid var(--accent); background: color-mix(in oklab, var(--accent) 9%, var(--strip)); font-size: 13px; color: var(--ink-2); }
+.ask .q { flex: 1 1 320px; line-height: 1.4; } .ask b { color: var(--ink); }
+.ask .acts { display: flex; gap: 8px; }
+
+main { max-width: 92ch; margin-top: 22px; display: flex; flex-direction: column; gap: 26px; }
+.turn { display: flex; flex-direction: column; gap: 10px; }
+.who { display: flex; align-items: baseline; gap: 10px; font: 600 12px/1 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
+.who time, .who i { font: 400 11.5px var(--mono); font-style: normal; letter-spacing: 0; text-transform: none; color: var(--muted); }
+.prompt { border-left: 3px solid var(--accent); background: var(--strip); box-shadow: var(--shadow); border-radius: 0 2px 2px 0; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; color: var(--ink); }
+.k-agent .prompt, .k-system .prompt, .k-compact .prompt { border-left-color: var(--line); color: var(--ink-2); font-size: 13px; }
+.k-agent .who, .k-system .who, .k-compact .who { color: var(--muted); }
+.clip { max-height: 9.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
+.more { align-self: flex-start; font: 500 12px var(--body); color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.more:hover { color: var(--accent); }
+details.steps { font-size: 12.5px; color: var(--muted); }
+details.steps summary { cursor: pointer; font: 400 12px var(--mono); padding-block: 2px; }
+details.steps summary:hover { color: var(--accent); }
+.steplist { margin: 8px 0 0; padding: 0 0 0 14px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; list-style: none; }
+.steplist li { overflow-wrap: anywhere; }
+.steplist .tool { font: 400 12px/1.4 var(--mono); color: var(--muted); }
+.steplist .tool b { font-weight: 600; color: var(--ink-2); }
+.steplist .note { color: var(--ink-2); font-size: 13px; white-space: pre-wrap; }
+.steplist .queued { color: var(--ink); font-size: 13px; white-space: pre-wrap; border-left: 2px solid var(--accent); padding-left: 8px; }
+.answer { font-size: 14.5px; line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; }
+.answer p { margin: 0 0 .7em; white-space: pre-wrap; } .answer p:last-child { margin-bottom: 0; }
+.answer h4 { margin: 1em 0 .4em; font: 600 15px/1.2 var(--display); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); }
+.answer code { font: 400 12.5px var(--mono); background: var(--well); padding: 1px 4px; border-radius: 2px; }
+.answer pre { margin: 0 0 .7em; padding: 10px 12px; background: var(--well); border-radius: 2px; overflow-x: auto; font: 400 12.5px/1.45 var(--mono); }
+.answer pre code { background: none; padding: 0; }
+.none { color: var(--muted); font-size: 13px; font-style: italic; }
+.jump { position: fixed; right: clamp(16px, 3vw, 40px); bottom: 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Reading…<small id="sub"></small></h1>
+  <div class="facts" id="facts"></div>
+  <div class="headtools"><button class="btn" id="resume" type="button" hidden>Resume…</button><a class="btn" href="/history">History</a><a class="btn" href="/">Live sessions</a></div>
+  <div class="ask" id="ask" hidden></div>
+</header>
+<main id="turns"></main>
+<button class="btn jump" id="jump" type="button" hidden>Jump to the end</button>
+<div id="toast" hidden></div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money = v => v >= 10 ? '$' + v.toFixed(1) : '$' + v.toFixed(2);
+const share = l => !l ? '' : l.pct < 0.05 ? 'about 0% of 5 h' : 'about ' + (l.pct < 10 ? l.pct.toFixed(1) : Math.round(l.pct)) + '% of 5 h';
+const clock = ts => ts ? new Date(ts * 1000).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+const sid = location.pathname.split('/').pop();
+let S = null, ticket = null;
+
+function rich(text) {
+  const parts = String(text).split(/```[^\n]*\n?/);
+  return parts.map((p, i) => {
+    if (i % 2) return `<pre><code>${esc(p.replace(/\n$/, ''))}</code></pre>`;
+    return p.split(/\n{2,}/).filter(x => x.trim()).map(b => {
+      const h = b.match(/^#{1,6}\s+(.+)$/);
+      const inline = s => esc(s).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+      return h ? `<h4>${inline(h[1])}</h4>` : `<p>${inline(b)}</p>`;
+    }).join('');
+  }).join('');
+}
+const WHO = { you: 'You', voice: 'You, by voice', agent: 'Another agent', system: 'System notice', compact: 'Context was compacted here' };
+function turnHTML(t, i) {
+  const tools = t.steps.filter(s => s.k === 'tool').length, notes = t.steps.filter(s => s.k === 'text').length, queued = t.steps.filter(s => s.k === 'queued').length;
+  const long = t.text.length > 900 || t.kind === 'system' || t.kind === 'compact';
+  const steps = t.steps.length ? `<details class="steps"><summary>${[tools && tools + (tools === 1 ? ' tool call' : ' tool calls'), notes && notes + (notes === 1 ? ' note along the way' : ' notes along the way'), queued && queued + ' message' + (queued === 1 ? '' : 's') + ' received meanwhile'].filter(Boolean).join(' · ')}</summary><ul class="steplist">${t.steps.map(s =>
+      s.k === 'tool' ? `<li class="tool"><b>${esc(s.name)}</b> ${esc(s.detail)}</li>` : s.k === 'queued' ? `<li class="queued">${esc(s.text)}</li>` : s.k === 'sys' ? `<li class="tool"><b>system notice</b> ${esc(s.text.slice(0, 240))}</li>` : `<li class="note">${esc(s.text)}</li>`).join('')}</ul></details>` : '';
+  return `<section class="turn k-${t.kind}" id="t${i + 1}">
+    <div class="who">${WHO[t.kind] || 'Prompt'}${t.kind === 'agent' && t.who ? ' <i>' + esc(t.who) + '</i>' : ''} <time>${esc(clock(t.ts))}</time><i>turn ${i + 1}</i></div>
+    ${t.text ? `<div class="prompt${long ? ' clip' : ''}">${esc(t.text)}</div>${long ? '<button type="button" class="more" data-more="1">Show all of it</button>' : ''}` : ''}
+    ${steps}
+    ${t.final ? `<div class="answer">${rich(t.final.text)}</div>` : t.kind === 'system' || t.kind === 'compact' ? '' : '<div class="none">No written answer in this turn.</div>'}
+  </section>`;
+}
+function renderAsk(c) {
+  const a = $('#ask');
+  a.hidden = !c;
+  if (!c) return;
+  a.innerHTML = c.busy ? '<span class="q"><b>Opening the window…</b></span>' : `<span class="q"><b>Resume this session?</b> It opens in its own window on its theme's workspace. Its first answer will cost about <b>${money(c.wake_cost)}</b>${c.wake_limit ? ' (' + share(c.wake_limit) + ')' : ''}, to put ${Math.round(c.context / 1000)}k tokens back in the cache. A fresh agent with a handoff note costs about <b>${money(c.fresh_cost)}</b>${c.fresh_limit ? ' (' + share(c.fresh_limit) + ')' : ''}.</span>
+    <span class="acts"><button type="button" class="btn go" id="go">Resume for about ${money(c.wake_cost)}</button><button type="button" class="btn" id="keep">Leave it closed</button></span>`;
+}
+let toastTimer;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 4000); }
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+}
+async function load() {
+  const r = await fetch('/api/transcript/' + sid);
+  if (!r.ok) { $('#title').firstChild.textContent = 'No transcript for that session'; return; }
+  const d = await r.json(); S = d.session;
+  document.title = S.title.slice(0, 40);
+  $('#title').innerHTML = `${esc(S.title)}<small>${esc(S.cwd)}${S.model ? ' · ' + esc(S.model) : ''} · ${esc(clock(S.first))} to ${esc(clock(S.last))}${S.live ? ' · still running' : ''}</small>`;
+  $('#facts').innerHTML = `<div><b>${d.turns.length}</b><span>turns</span></div><div><b>${S.context ? Math.round(S.context / 1000) + 'k' : 'n/a'}</b><span>last context</span></div>${S.cost ? `<div><b>${money(S.cost)}</b><span>cost in all</span></div>` : ''}${S.live ? '' : `<div><b>${money(S.wake_cost)}</b><span>to resume</span></div><div><b>${money(S.fresh_cost)}</b><span>fresh agent</span></div>`}`;
+  $('#resume').hidden = S.live || !S.resumable;
+  $('#turns').innerHTML = d.turns.length ? d.turns.map(turnHTML).join('') : '<div class="empty">This transcript holds no conversation.</div>';
+  $('#jump').hidden = d.turns.length < 4;
+}
+$('#turns').addEventListener('click', e => { const b = e.target.closest('[data-more]'); if (b) { b.previousElementSibling.classList.remove('clip'); b.remove(); } });
+$('#jump').addEventListener('click', () => window.scrollTo({ top: document.body.scrollHeight }));
+$('#resume').addEventListener('click', async () => { try { const j = await post('/api/resume/prepare', { sid }); ticket = j.ticket; renderAsk(j); } catch (e) { toast(e.message); } });
+$('#ask').addEventListener('click', async e => {
+  if (e.target.id === 'keep') return renderAsk(null);
+  if (e.target.id !== 'go') return;
+  renderAsk({ busy: true });
+  try { const j = await post('/api/resume', { sid, ticket }); toast(j.space ? 'Resumed in a new window on space ' + j.space + '.' : 'Resumed in a new window.'); $('#resume').hidden = true; }
+  catch (err) { toast(err.message); }
+  renderAsk(null);
+});
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""tower-project"""
+import fcntl, json, os, sys, tempfile, urllib.parse, urllib.request
+FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'projects.json')
+KINDS = {'--page': 'pages', '--folder': 'folders', '--session': 'sessions', '--title': 'titles'}
+
+def dump(d):
+
+    def line(n, ind):
+        s = json.dumps({k: v for k, v in n.items() if k != 'projects'}, ensure_ascii=False)
+        if 'projects' not in n:
+            return ' ' * ind + s
+        return ' ' * ind + s[:-1] + ', "projects": [\n' + ',\n'.join((line(k, ind + 2) for k in n['projects'])) + '\n' + ' ' * ind + ']}'
+    keys, out = (list(d), '{\n')
+    for k in keys:
+        out += '  "projects": [\n' + ',\n'.join((line(n, 4) for n in d[k])) + '\n  ]' if k == 'projects' else '  %s: %s' % (json.dumps(k), json.dumps(d[k], ensure_ascii=False))
+        out += ',\n' if k != keys[-1] else '\n'
+    return out + '}\n'
+
+def walk(nodes, parent=''):
+    for n in nodes:
+        path = (parent + '/' if parent else '') + str(n.get('name') or '').replace('/', '-').strip()
+        yield (path, n)
+        yield from walk(n.get('projects') or [], path)
+
+def die(msg):
+    print('tower-project: ' + msg, file=sys.stderr)
+    sys.exit(1)
+
+def main(argv):
+    if not argv or argv[0] in ('-h', '--help', 'help'):
+        print(__doc__.strip())
+        return
+    cmd = argv[0]
+    if cmd == 'list':
+        for path, n in walk(json.load(open(FILE))['projects']):
+            print('  ' * path.count('/') + path)
+        return
+    if cmd == 'which':
+        if len(argv) < 2:
+            die('which <page name or address>')
+        want = argv[1].strip().lower()
+        try:
+            pages = json.load(urllib.request.urlopen('http://127.0.0.1:%s/api/pages' % os.environ.get('TOWER_PORT', '7788'), timeout=30))['pages']
+        except Exception as e:
+            die('the Tower did not answer (%s)' % e)
+        hits = [p for p in pages if want in {(p.get('url') or '').lower(), (p.get('site_url') or '').lower()} or (p.get('site_url') or '').lower().endswith('/p/%s/' % want)]
+        if not hits:
+            die('no page of the Pages list has that name or address')
+        for p in hits:
+            print('%s: %s' % (p.get('title'), ', '.join(p.get('projects') or []) or 'in no project'))
+        return
+    if cmd != 'add' or len(argv) < 2:
+        die('unknown command; see tower-project --help')
+    path, new, adds, i = (argv[1].strip().strip('/'), False, {}, 2)
+    while i < len(argv):
+        a = argv[i]
+        if a == '--new':
+            new, i = (True, i + 1)
+        elif a in KINDS and i + 1 < len(argv) and argv[i + 1].strip():
+            adds.setdefault(KINDS[a], []).append(argv[i + 1].strip().lower())
+            i += 2
+        else:
+            die('unexpected %r; see tower-project --help' % a)
+    if not adds:
+        die('give at least one --page, --folder, --session or --title')
+    with open(FILE + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        d = json.load(open(FILE))
+        found = dict(walk(d['projects']))
+        if new:
+            if path in found:
+                die('"%s" exists already: add to it without --new' % path)
+            parent, _, name = path.rpartition('/')
+            if parent and parent not in found:
+                die('no project "%s"; tower-project list shows them' % parent)
+            node = {'name': name}
+            (found[parent].setdefault('projects', []) if parent else d['projects']).append(node)
+        else:
+            node = found.get(path)
+            if node is None:
+                near = [p for p in found if path.lower() in p.lower()]
+                die('no project "%s"%s' % (path, '; did you mean: ' + ', '.join(near) if near else '; tower-project list shows them'))
+        for kind, pats in adds.items():
+            have = node.setdefault(kind, [])
+            have += [x for x in pats if x not in have]
+        moved = []
+        for other_path, other in found.items():
+            if other is not node and other.get('pages'):
+                gone = [x for x in other['pages'] if x in adds.get('pages', [])]
+                if gone:
+                    other['pages'] = [x for x in other['pages'] if x not in gone]
+                    moved.append(other_path)
+                    if not other['pages']:
+                        del other['pages']
+        if 'projects' in node:
+            node['projects'] = node.pop('projects')
+        text = dump(d)
+        json.loads(text)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(FILE), prefix='.projects.')
+        with os.fdopen(fd, 'w') as f:
+            f.write(text)
+        os.replace(tmp, FILE)
+    print('%s "%s": %s' % ('created' if new else 'added to', path, '; '.join(('%s %s' % (k, ', '.join(v)) for k, v in adds.items()))))
+    if moved:
+        print('taken out of: ' + ', '.join(moved) + ' (one project per page)')
+    print('The Tower reads it again by itself; tower-project which <page> shows the result within a minute.')
+if __name__ == '__main__':
+    main(sys.argv[1:])

@@ -1,0 +1,875 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tower of Agents</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon-192.png">
+<meta name="theme-color" content="#0D141A">
+<link rel="stylesheet" href="/fonts.css">
+<link rel="stylesheet" href="/voice-notes.css">
+<style>
+:root {
+  color-scheme: light;
+  --ground: #E8ECEF; --strip: #FAFBFC; --strip-hover: #FFFFFF; --well: #DDE3E8;
+  --ink: #15202A; --ink-2: #3D4C59; --muted: #5F6F7C; --line: #C9D2D9; --acct-1: oklch(0.50 0.13 250); --acct-2: oklch(0.50 0.12 160);
+  --accent: #0E6F7C; --accent-ink: #FFFFFF;
+  --needs: #C2540A; --needs-bg: #FBE9DC; --working: #2460A7; --working-bg: #DFEAF7; --idle: #6B7A87; --idle-bg: #E3E8EC;
+  --ok: #2F8A68; --watch: #B08408; --high: #D2601A; --crit: #C23B3B; --max: #A3124F;
+  --warm: #C9741A; --cold: #55789A; --track: #D3DAE0; --track-edge: #BAC4CC; --minor: #5E6E7D; --mem: #7A3FC6;
+  --shadow: 0 1px 0 rgba(21,32,42,.06), 0 1px 3px rgba(21,32,42,.06);
+  --display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --body: "IBM Plex Sans", -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --ground: #0D141A; --strip: #151E27; --strip-hover: #1A2530; --well: #0A1015;
+    --ink: #E3EAEF; --ink-2: #B9C5CF; --muted: #8495A2; --line: #27343F; --acct-1: oklch(0.78 0.10 250); --acct-2: oklch(0.78 0.10 160);
+    --accent: #56BDC9; --accent-ink: #062126;
+    --needs: #F08A3C; --needs-bg: #3A2413; --working: #6AA5E8; --working-bg: #14283F; --idle: #8495A2; --idle-bg: #1D2832;
+    --ok: #5CC49A; --watch: #E0B341; --high: #F08A3C; --crit: #F0706B; --max: #FF3D8B;
+    --warm: #F0A24E; --cold: #7FA3C7; --track: #2A3744; --track-edge: #3A4957; --minor: #9AABB9; --mem: #B993F5;
+    --shadow: 0 1px 0 rgba(0,0,0,.4);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #0D141A; --strip: #151E27; --strip-hover: #1A2530; --well: #0A1015;
+  --ink: #E3EAEF; --ink-2: #B9C5CF; --muted: #8495A2; --line: #27343F; --acct-1: oklch(0.78 0.10 250); --acct-2: oklch(0.78 0.10 160);
+  --accent: #56BDC9; --accent-ink: #062126;
+  --needs: #F08A3C; --needs-bg: #3A2413; --working: #6AA5E8; --working-bg: #14283F; --idle: #8495A2; --idle-bg: #1D2832;
+  --ok: #5CC49A; --watch: #E0B341; --high: #F08A3C; --crit: #F0706B; --max: #FF3D8B;
+  --warm: #F0A24E; --cold: #7FA3C7; --track: #2A3744; --track-edge: #3A4957; --minor: #9AABB9; --mem: #B993F5;
+  --shadow: 0 1px 0 rgba(0,0,0,.4);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; }
+body { background: var(--ground); color: var(--ink); font: 14px/1.45 var(--body); padding-inline: clamp(16px, 3vw, 40px); padding-block: 0 48px; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+
+header { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--ground); padding-block: 18px 12px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px 32px; align-items: end; }
+h1 { font: 700 30px/1 var(--display); letter-spacing: .04em; text-transform: uppercase; margin: 0; }
+h1 small { display: block; font: 500 12px/1.2 var(--body); letter-spacing: 0; text-transform: none; color: var(--muted); margin-top: 5px; }
+.tally { display: flex; flex-wrap: wrap; gap: 6px 26px; margin-left: auto; }
+.tally div { display: flex; flex-direction: column; }
+.tally b { font: 600 24px/1 var(--display); font-variant-numeric: tabular-nums; }
+.tally span { font: 500 11px/1.3 var(--body); color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+.tally .t-needs b { color: var(--needs); } .tally .t-working b { color: var(--working); }
+.headtools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn:disabled:hover { border-color: var(--line); color: var(--ink-2); }
+
+.search { display: flex; align-items: center; gap: 6px; width: 250px; border: 1px solid var(--line); border-radius: 3px; background: var(--strip); padding: 0 8px; }
+.search:focus-within { border-color: var(--accent); }
+.search svg { flex: none; width: 13px; height: 13px; color: var(--muted); }
+.search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font: 13px/1 var(--body); padding: 6px 0; }
+.search kbd { font: 500 10.5px var(--mono); color: var(--muted); }
+.search:focus-within kbd { visibility: hidden; }
+::highlight(q) { background-color: color-mix(in oklab, var(--watch) 50%, transparent); color: var(--ink); }
+.nomatch { padding: 12px 14px; color: var(--muted); font-size: 13px; }
+.appnote { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 9px 14px; border-left: 3px solid var(--working); background: var(--strip); font-size: 13px; color: var(--ink-2); }
+.appnote.secnote { border-left-color: var(--high); }
+.appnote b { color: var(--ink); }
+
+.mem { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 8px 14px; border-left: 4px solid var(--mem); background: color-mix(in oklab, var(--mem) 13%, var(--strip)); font-size: 13px; color: var(--ink-2); }
+.mem b { color: var(--mem); font-weight: 600; }
+.mem .lead { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font-weight: 600; }
+.mem .lead::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--mem); }
+.mem .num { color: var(--ink); }
+.btn { display: inline-block; text-decoration: none; border: 1px solid var(--line); border-radius: 3px; padding: 5px 10px; font-size: 12px; font-weight: 500; color: var(--ink-2); background: var(--strip); }
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+
+.limits { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 10px 36px; align-items: end; padding-top: 12px; border-top: 1px solid var(--line); }
+.limits::before { content: "Subscription limits"; align-self: center; font: 600 15px/1 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-2); }
+.limit { display: flex; flex-direction: column; gap: 4px; width: min(100%, 330px); }
+.limit .row { display: flex; align-items: baseline; gap: 8px; }
+.limit .row b { font: 600 24px/1 var(--display); font-variant-numeric: tabular-nums; color: var(--lvl); }
+.limit .row small { font: 500 11.5px var(--mono); color: var(--muted); }
+.limit .meter { height: 8px; background: var(--track); box-shadow: inset 0 0 0 1px var(--track-edge); }
+.limit .meter::after { content: "100%"; position: absolute; right: 0; top: -15px; font: 400 10px var(--mono); color: var(--muted); }
+.limit .k { white-space: nowrap; font: 500 11px/1.3 var(--body); color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+.limit .k em { font-style: normal; text-transform: none; letter-spacing: 0; font-family: var(--mono); }
+.limits .asof { font: 400 11px var(--mono); color: var(--muted); white-space: nowrap; margin-left: auto; }
+.limits .asof.old { color: var(--high); }
+.limits.multi { gap: 10px 0; }
+.limits.multi::before { flex-basis: 100%; }
+
+.acctgrid { flex-basis: 100%; display: grid; grid-template-columns: 120px repeat(3, minmax(150px, 330px)) auto; gap: 10px 36px; align-items: end; }
+.acctgrid .colh { font: 600 11px/1.2 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.acctgrid .cell { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.acctgrid .cell .limit { width: 100%; }
+.acctgrid .more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.acctgrid .more .asof { margin-left: 0; }
+.acctlim .an, .acctgrid .an { width: 120px; align-self: center; font: 600 13px/1.2 var(--body); color: var(--ink); }
+.acctlim .none { align-self: center; font: 400 12px var(--body); color: var(--muted); }
+.acctgrid .gem { align-self: center; font: 400 12px var(--body); color: var(--ink-2); }
+.acctgrid .gem b { font-weight: 600; color: var(--ink); }
+.acctlim .signin { align-self: center; font: 600 12px var(--body); padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; }
+.acctlim .signin:hover { border-color: var(--ink-2); }
+.proj .acct { font-weight: 600; color: var(--ink-2); }
+.proj .acct[data-a="account-2"] { color: var(--acct-1); }
+.proj .acct[data-a="account-3"] { color: var(--acct-2); }
+.meter > s { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 3px; background: var(--lvl); opacity: .28; }
+.voice { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; font-size: 13px; color: var(--ink-2); }
+.voice b { font-weight: 600; color: var(--ink); }
+.voice .muted-warn { color: var(--crit); } .voice .muted-warn b { color: var(--crit); }
+.voice .who { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+.headtools { flex: 1 1 auto; position: relative; }
+.vbtn { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; }
+.vbtn svg { flex: none; width: 14px; height: 14px; }
+.vbtn .n { min-width: 20px; padding: 2px 6px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font: 600 12px/1.2 var(--body); font-variant-numeric: tabular-nums; text-align: center; }
+.vbtn.on { border-color: var(--accent); color: var(--ink); }
+.vbtn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, var(--strip)); }
+.vpanel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 6; width: min(880px, calc(100vw - 32px)); max-height: min(86vh, 1040px); display: flex; flex-direction: column; background: var(--strip); border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 3px; box-shadow: 0 14px 36px rgb(0 0 0 / .22); }
+.vpanel[hidden] { display: none; }
+
+
+.bay { margin-top: 26px; }
+.bay h2 { display: flex; align-items: baseline; gap: 10px; margin: 0 0 8px; font: 600 15px/1 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-2); }
+.bay h2 i { font: 500 12px var(--mono); font-style: normal; letter-spacing: 0; color: var(--muted); }
+.bay h2 em { font: 400 12px var(--body); font-style: normal; letter-spacing: 0; text-transform: none; color: var(--muted); }
+.rack { display: flex; flex-direction: column; gap: 5px; }
+.colhead, .strip { display: grid; grid-template-columns: 64px minmax(0, 1fr) 190px 150px 92px 78px 26px; column-gap: 18px; align-items: center; }
+.colhead { padding: 0 14px 0 0; font: 500 10.5px/1 var(--body); letter-spacing: .09em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+.colhead small { font-size: 9.5px; letter-spacing: .02em; text-transform: none; opacity: .85; }
+.colhead > span:nth-child(n+4) { text-align: right; }
+
+
+.strip { position: relative; width: 100%; text-align: left; background: var(--strip); border-radius: 2px; box-shadow: var(--shadow); padding: 0 14px 0 0; min-height: 66px; transition: background .12s; }
+.strip { cursor: pointer; }
+.strip:hover { background: var(--strip-hover); }
+.strip[aria-disabled="true"] { cursor: default; opacity: .7; }
+.strip.is-here { outline: 1px dashed var(--line); outline-offset: -1px; }
+
+.cap { align-self: stretch; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; border-radius: 2px 0 0 2px; background: var(--idle-bg); color: var(--idle); }
+.cap b { font: 700 30px/1 var(--display); font-variant-numeric: tabular-nums; }
+.cap span { font: 500 9.5px/1 var(--mono); letter-spacing: .04em; opacity: .85; }
+.s-needs_you .cap { background: var(--needs); color: #fff; }
+.strip.s-needs_you { background: color-mix(in oklab, var(--needs) 9%, var(--strip)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--needs) 45%, transparent), var(--shadow); }
+.strip.s-needs_you:hover { background: color-mix(in oklab, var(--needs) 13%, var(--strip)); }
+.s-working .cap { background: var(--working-bg); color: var(--working); }
+
+.main { padding-block: 10px; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.title { font-weight: 600; font-size: 15px; color: var(--ink); overflow-wrap: anywhere; }
+.proj { font: 400 12px var(--mono); color: var(--muted); }
+.proj .host { font-weight: 600; color: var(--accent); }   
+.pill { font: 600 10.5px/1 var(--body); letter-spacing: .07em; text-transform: uppercase; padding: 3px 7px; border-radius: 2px; white-space: nowrap; }
+.pill.needs_you { background: var(--needs-bg); color: var(--needs); }
+.pill.working { background: var(--working-bg); color: var(--working); }
+.pill.idle { background: var(--idle-bg); color: var(--idle); }
+.pill.close { background: transparent; border: 1px dashed var(--crit); color: var(--crit); }
+.pill.sec { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+.new { display: inline-flex; align-items: center; gap: 5px; font: 600 10.5px/1 var(--body); letter-spacing: .07em; text-transform: uppercase; color: var(--accent); }
+.new::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.s-working .pill.working::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+.latest { color: var(--ink-2); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.pages { display: flex; flex-wrap: wrap; gap: 5px 6px; margin-block: 2px; }
+.pg { display: inline-flex; align-items: stretch; max-width: 340px; min-width: 0; border: 1px solid var(--line); border-radius: 3px; background: var(--strip); }
+.pg:hover { border-color: var(--accent); }
+.page { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 3px 8px 3px 7px; color: var(--ink-2); font: 500 12px/1.3 var(--body); text-decoration: none; }
+.page:hover { color: var(--accent); }
+.page .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page .a { font: 400 10.5px var(--mono); color: var(--muted); white-space: nowrap; }
+.page svg { flex: none; width: 10px; height: 10px; opacity: .65; }
+.page .k { font: 600 9.5px/1 var(--body); letter-spacing: .07em; text-transform: uppercase; color: var(--minor); white-space: nowrap; }
+
+.pg.minor { border: 1.5px solid var(--minor); background: color-mix(in oklab, var(--minor) 20%, var(--strip)); }
+.pg.minor:hover { border-color: var(--minor); background: color-mix(in oklab, var(--minor) 28%, var(--strip)); }
+.pg.minor .page { font-weight: 600; color: var(--ink); }
+.pg.minor .page:hover { color: var(--ink); }
+.pg.minor .k { padding: 3px 5px; border-radius: 2px; background: var(--minor); color: var(--ground); }
+.pg.minor .read { border-left-color: color-mix(in oklab, var(--minor) 60%, transparent); color: var(--ink-2); }
+.read { flex: none; display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 26px; padding: 0 6px; border-left: 1px solid color-mix(in oklab, var(--minor) 45%, var(--line)); color: var(--minor); font: 600 12px/1 var(--body); }
+.read svg { width: 12px; height: 12px; }
+.read:hover { background: color-mix(in oklab, var(--ok) 16%, transparent); color: var(--ok); }
+.pg.more { border-style: dashed; }
+.pg.more button { padding: 3px 8px; color: var(--muted); font-size: 11.5px; }
+.imps { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-block: 4px 2px; }
+.pg.imp { max-width: 100%; border: 1.5px solid var(--crit); background: color-mix(in oklab, var(--crit) 12%, var(--strip)); }
+.pg.imp:hover { border-color: var(--crit); background: color-mix(in oklab, var(--crit) 18%, var(--strip)); }
+.pg.imp .page { gap: 9px; padding: 6px 10px 6px 7px; font: 600 13.5px/1.3 var(--body); color: var(--ink); }
+.pg.imp .page:hover { color: var(--ink); }
+.pg.imp .k { padding: 3px 6px; border-radius: 2px; background: var(--crit); color: var(--ground); font-size: 10px; }
+.pg.imp .l { font-weight: 400; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg.imp .read { padding: 0 12px; border-left-color: color-mix(in oklab, var(--crit) 50%, transparent); color: var(--crit); }
+.strip.has-imp::before, .strip.has-minor::before { content: ""; position: absolute; left: -9px; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: var(--crit); }
+.strip.has-minor::before { background: var(--minor); }
+.tally .t-imp.on b { color: var(--crit); } .tally .t-minor.on b { color: var(--minor); }
+.when { font: 400 11.5px var(--mono); color: var(--muted); }
+.when .seenbtn { margin-left: 10px; text-decoration: underline; text-underline-offset: 2px; color: var(--muted); font: inherit; }
+.when .seenbtn:hover { color: var(--accent); }
+
+.cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cell .v { font: 500 13px/1.1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
+.cell .k { font-size: 11.5px; color: var(--muted); line-height: 1.2; }
+.cell.r { text-align: right; align-items: flex-end; }
+.lvl-ok { --lvl: var(--ok); } .lvl-watch { --lvl: var(--watch); } .lvl-high { --lvl: var(--high); } .lvl-crit { --lvl: var(--crit); }
+.meter { position: relative; height: 6px; border-radius: 3px; background: var(--well); }
+.meter > i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--lvl); min-width: 3px; }
+.meter > u { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--muted); opacity: .45; }
+.meter > u.on { width: 2px; opacity: 1; background: var(--ink); top: -4px; bottom: -4px; }
+.ctxk .tag { color: var(--lvl); font-weight: 600; }
+.ctxk .k { white-space: normal; }
+.drain { height: 3px; border-radius: 2px; background: var(--well); overflow: hidden; }
+.drain > i { display: block; height: 100%; background: var(--warm); border-radius: 2px; }
+.c-warm .v::before, .c-cold .v::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--warm); }
+.c-cold .v::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--cold); }
+
+
+.xbtn { width: 26px; height: 26px; border-radius: 3px; border: 1px solid transparent; font: 400 18px/1 var(--body); color: var(--muted); opacity: .7; }
+.xbtn:hover { color: var(--crit); border-color: var(--crit); opacity: 1; }
+.confirm { grid-column: 3 / -1; align-self: stretch; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; margin-block: 8px; padding: 8px 12px; border-left: 2px solid var(--crit); background: color-mix(in oklab, var(--crit) 8%, var(--strip)); cursor: default; }
+.confirm .q { flex: 1 1 260px; font-size: 13px; line-height: 1.35; color: var(--ink-2); }
+.confirm .q b { color: var(--ink); font-weight: 600; }
+.confirm .q em { font-style: normal; color: var(--crit); font-weight: 600; }
+.confirm .acts { display: flex; gap: 8px; }
+.btn.danger { background: var(--crit); border-color: var(--crit); color: #fff; font-weight: 600; }
+
+.reboot-ready { margin-top: 14px; font-size: 13px; color: var(--ink-2); }
+.reboot-ready b { color: var(--ink); }
+.rb-row { display: grid; grid-template-columns: minmax(0, 1fr) 150px 130px auto; column-gap: 18px; align-items: center; padding: 9px 14px; background: var(--strip); border: 1px solid var(--line); border-radius: 3px; }
+.rb-row > span { min-width: 0; }
+.rb-row .t { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.rb-row .p { font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.rb-row .k { font-size: 12px; color: var(--muted); display: block; }
+.rb-row .v { font: 500 13px var(--mono); color: var(--ink-2); display: block; }
+.rb-row .acts { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.rb-row.auto { border-left: 3px solid var(--working); }
+@media (max-width: 720px) { .rb-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; } .rb-row .acts { justify-content: flex-start; } }
+.btn.danger:hover { color: #fff; border-color: var(--ink); }
+
+.empty { padding: 14px; color: var(--muted); font-size: 13px; border: 1px dashed var(--line); border-radius: 2px; }
+footer { margin-top: 34px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; max-width: 78ch; display: flex; flex-direction: column; gap: 6px; }
+footer b { color: var(--ink-2); font-weight: 600; }
+#toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--ground); padding: 9px 16px; border-radius: 3px; font-size: 13px; z-index: 9; }
+.stale header { border-bottom-color: var(--crit); }
+
+@media (max-width: 980px) {
+  .colhead { display: none; }
+  .strip { grid-template-columns: 56px minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "cap main main" "cap ctx cache" "cap cost age"; row-gap: 8px; padding-bottom: 10px; }
+  .cap { grid-area: cap; } .main { grid-area: main; padding-bottom: 0; }
+  .cell.r { text-align: left; align-items: flex-start; }
+  .cell.x { position: absolute; top: 6px; right: 8px; }
+  .confirm { grid-column: 2 / -1; }
+  .search { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.boot { margin: 14px 0; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 3px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.boot b { color: var(--ink); font-weight: 600; }
+.boot .num { font-family: var(--mono); color: var(--ink); }
+</style>
+</head>
+<body>
+<header>
+  <h1><span data-listening>Tower of Agents</span><small id="sub">Connecting to the local server…</small></h1>
+  <div class="tally" id="tally"></div>
+  <div class="headtools">
+    <label class="search" title="Search the live sessions: title, folder, latest message, your last prompt, page titles. Cmd F from anywhere on this page; Esc clears."><svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m9.2 9.2 3.6 3.6" stroke="currentColor" stroke-width="1.6"/></svg><input id="q" type="search" placeholder="Search sessions and pages" aria-label="Search sessions and pages" autocomplete="off" spellcheck="false"><kbd>⌘F</kbd></label>
+    <button class="btn go" id="gosec" type="button" title="Bring the live secretary's terminal forward, whichever session it is right now">Go to secretary</button>
+    <button class="btn" id="readall" type="button" title="Marks every page link below as read and clears the red and gray numbers on the Tower's Dock icon. Opens nothing.">Mark all pages read</button>
+    <button class="btn" id="seenall" type="button" title="Removes the New tag from every session strip. A session gets it back when it posts something new. Pages are not touched.">Clear all New tags</button>
+        <a class="btn" href="/history" title="Sessions that are closed: read them or resume one">Closed sessions</a>
+    <button class="btn vbtn" id="vbtn" type="button" aria-expanded="false" aria-controls="vpanel" title="The notes waiting in your notes queue: read them here and mark them read, so they are never read aloud"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1.5 5h2.6L7.6 2v10L4.1 9H1.5z" fill="currentColor"/><path d="M9.6 4.6a3.4 3.4 0 0 1 0 4.8M11.4 2.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>Voice notes<b class="n" hidden></b></button>
+    <div class="vpanel" id="vpanel" role="dialog" aria-label="Voice notes" hidden></div>
+  </div>
+  <div class="mem" id="mem" hidden></div>
+  <div class="limits" id="limits" hidden></div>
+</header>
+<div class="voice" id="voice" hidden></div>
+<div class="appnote secnote" id="secnote" hidden><span><b>The secretary is not reachable.</b> Your dictations are only saved to disk until it is back.</span><button class="btn go" id="secrevive" type="button">Bring the secretary back</button></div>
+<div class="appnote" id="towernote" hidden><span><b id="towerwhat">An update of the Tower is ready.</b></span><button class="btn go" id="towerrestart" type="button">Restart the Tower</button><span>The Tower closes and opens again with the update, in about fifteen seconds; your sessions are not touched.</span></div>
+<div class="appnote" id="appnote" hidden><span><b>The Tower app needs one restart</b> so the reader's pages show their pictures and videos.</span><button class="btn go" id="apprestart" type="button">Restart the Tower app</button><span>It comes back in about two seconds, on the space you are on.</span></div>
+<div class="reboot-ready" id="rbready" hidden></div>
+<div class="boot" id="boot" role="status" hidden></div>
+<main id="bays"></main>
+<section class="bay" id="rbbay" hidden><h2>Closed by the restart <i id="rbcount"></i><em>Open when the Mac restarted. The ones you were working on reopen by themselves; any other comes back with one click, at the price shown.</em><button class="btn" id="rbdismissall" type="button" style="margin-left:auto">Clear this list</button></h2><div class="rack" id="rbrack"></div></section>
+<footer>
+  <span><b>Click a strip</b> to jump to that session: its iTerm window comes forward and macOS switches to its space. The big number is the space, the same one you reach with Ctrl Alt and that digit.</span>
+  <span><b>Context</b> is the size of the latest request (input plus cache read plus cache write). The bar is linear up to the one million token limit, so a full bar means a full context. The two ticks are rotation thresholds and the thick one applies to the session's current cache state. Cold tick: waking would cost more than twice what a fresh agent needs to get up to date. Warm tick: rotating would pay for itself within one day of this session's own rhythm (its calls and cold starts per day, the night counting as one cold start). Re-reads are weighed the way your 5 hour limit seems to weigh them (an estimate, see below). Measured: re-reading is what eats the window (a call on a 300k context takes about 0.045 percent of it), so past the warm tick a smaller fresh agent pays for itself within a day of work. <span id="rotnote">Both rest on measured rotations, so read them as rough.</span> The colour deepens with context size and saturates at 700k: near one million the session gets compacted and loses its exact memory anyway. Money is only half of it: staying keeps exact memory, and that call is yours.</span>
+  <span><b>New</b> clears when you click a strip, press "seen", or simply look at the session's own window; "Clear all New tags" clears every strip at once. This page never writes to a session.</span>
+  <span><b>Memory</b>: when the secretary's memory guard says the Mac is short of memory, a violet line shows under the header buttons (pressure level, compressed share, the biggest programs) and the Tower's Dock icon gets a violet dot at its top left. Nothing is spoken. Both go away by themselves once memory is back to normal.</span>
+  <span><b>Voice notes</b> (top right) are the notes waiting in your notes queue, with their full text, newest first. Mark one read, or all of them, when you already know what it says: the secretary can still find it in the archive.</span>
+  <span><b>Pages</b> under a session are the pages (artifacts) it published, newest first. An update you are waiting for (the agent labels it Important) gets a red row and a red bar beside the strip; any other new or updated page gets a gray tag and border, and a gray bar beside the strip. The Tower's Dock icon counts them the same way: red for important pages, gray for the others. Click a page to open it in your browser; the tick at its end marks it read without opening it; "Mark all pages read" clears them all. A page you keep in front for two seconds is marked read here.</span>
+  <span><b>Search</b> (Cmd F) keeps the sessions whose title, folder, latest message, your last prompt or page titles hold every word you type. Esc clears it. Closed sessions are searched in Closed sessions.</span>
+  <span id="sharenote" hidden></span>
+  <span><b>The cross</b> at the end of a strip closes that session's terminal, after asking. The conversation is kept and can be read or resumed from the history. The secretary has no cross.</span>
+</footer>
+<div id="toast" hidden></div>
+
+<script>
+
+window.addEventListener('error', e => { const t = document.querySelector('#sub'); if (t) t.textContent = 'PAGE ERROR: ' + e.message + ' at line ' + e.lineno + '. Report it as an issue on the kit’s repository.'; });
+(() => {
+  const files = ['/', '/context.js', '/voice-notes.js'];
+  const print = () => Promise.all(files.map(f => fetch(f, { cache: 'no-store' }).then(r => r.text()))).then(a => a.join('\u0000'));
+  let first = null;
+  print().then(p => { if (first === null) first = p; }, () => {});
+  setInterval(async () => {
+    if (window.TOWER_RAN) return;
+    try { const p = await print(); if (first === null) first = p; else if (p !== first) location.reload(); } catch (e) {}
+  }, 10000);
+})();
+</script>
+<script src="/context.js"></script>
+<script src="/voice-notes.js"></script>
+<style>
+.kpbtn { margin-left: auto; text-decoration: none; }
+.kpbtn + .vbtn { margin-left: 8px; }
+.kpbtn .n.imp { background: #e5484d; color: #fff; }
+</style>
+<script>
+(() => {
+  const vb = document.getElementById('vbtn'); if (!vb) return;
+  const a = document.createElement('a');
+  a.className = 'btn vbtn kpbtn'; a.id = 'kpbtn'; a.href = '/pages'; a.target = 'tower-pages';
+  a.title = 'Every page your sessions wrote: unread first, red when one waits on you';
+  a.innerHTML = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5h5.5L11 4v8.5H3z M8.5 1.5V4H11" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>Pages<b class="n" hidden></b>';
+  vb.parentNode.insertBefore(a, vb);
+  const n = a.querySelector('.n');
+  const tick = async () => {
+    try {
+      const d = await (await fetch('/api/pages', { cache: 'no-store' })).json();
+      const un = (d.pages || []).filter(p => !p.archived && (p.answered || p.level));
+      n.hidden = !un.length; n.textContent = un.length;
+      n.classList.toggle('imp', un.some(p => p.level === 'important'));
+      window.kitSitePages = un.map(p => ({ url: p.url, unseen: true, level: p.level === 'important' ? 'important' : 'minor' }));
+    } catch (e) {}
+  };
+  tick(); setInterval(tick, 5000);
+})();
+</script>
+<script>
+window.TOWER_RAN = true;
+
+window.addEventListener('error', e => { const t = document.querySelector('#sub'); if (t) t.textContent = 'PAGE ERROR: ' + e.message + ' at line ' + e.lineno + '. Report it as an issue on the kit’s repository.'; });
+window.addEventListener('unhandledrejection', e => { const t = document.querySelector('#sub'); if (t) t.textContent = 'PAGE ERROR: ' + (e.reason && e.reason.message || e.reason) + '. Report it as an issue on the kit’s repository.'; });
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+let BUILD = null, skew = 0, lastOk = 0, nodes = new Map();
+
+const boot = { at: Date.now(), down: false, el: document.getElementById('boot') };
+boot.tick = () => {
+  if (!boot.el) return;
+  const s = Math.floor((Date.now() - boot.at) / 1000);
+  boot.el.hidden = s < 1;
+  boot.el.innerHTML = boot.down
+    ? `<b>The Tower server is not answering yet</b> <span class="num">${s} s</span><br>It is probably restarting; this comes back by itself.`
+    : `<b>Loading</b> <span class="num">${s} s</span><br>Just after a restart, the Tower first reads every session once: about 15 seconds.`;
+};
+boot.timer = setInterval(boot.tick, 500);
+boot.done = () => { if (!boot.el) return; clearInterval(boot.timer); boot.el.remove(); boot.el = null; };
+
+function dur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  if (m < 60) return m + 'm';
+  if (h < 24) return h + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+  return d + 'd ' + (h % 24) + 'h';
+}
+
+const dayTime = (t, now = Date.now() / 1000) => {
+  const d = new Date(t * 1000), n = new Date(now * 1000), mid = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((mid(n) - mid(d)) / 864e5), hm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const date = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return days <= 0 ? 'today ' + hm : days === 1 ? 'yesterday ' + hm : days < 7 ? days + ' days ago, ' + date + ' ' + hm : date + ' ' + hm;
+};
+const clock = ts => dayTime(ts, Date.now() / 1000 + skew);
+
+const share = l => l ? 'about ' + pctNum(l) + ' of 5 h' : '';
+const shareRange = l => l ? `Share of your 5 hour limit, estimated: between ${l.low.toFixed(1)}% and ${l.high.toFixed(1)}%` : '';
+function shouldRotate(s) { const r = s.rotation; return s.context >= (s.warm ? r.warm_tick : r.cold_tick); }
+let EVENING = false;
+
+function stripHTML(s) {
+  const label = { needs_you: s.reason || 'waiting on you', working: 'working', idle: s.status === 'shell' ? 'in shell' : s.status === 'unreachable' ? 'unreachable' : 'idle' }[s.state];
+  const over = s.context > CTX_SCALE ? '+' : '';
+  const head = `
+  <span class="cap" title="${s.space ? 'Space ' + s.space : 'No window found'}"><b>${s.space ?? '·'}</b><span>${s.space ? '⌃⌥' + (s.space <= 9 ? s.space : '') : 'no win'}</span></span>
+  <span class="main">
+    <span class="top">
+      ${s.unseen ? '<span class="new">New</span>' : ''}
+      <span class="title">${esc(s.title)}</span>
+      <span class="proj">${s.host_label ? '<b class="host" title="Runs on the ' + esc(s.host_label) + '; its terminal here is a live view">' + esc(s.host_label) + '</b> · ' : ''}${s.account_label ? '<b class="acct" data-a="' + esc(s.account || '') + '" title="The subscription it runs on">' + esc(s.account_label) + '</b> · ' : ''}${esc(s.cwd)}${s.model ? ' · ' + esc(s.model) : ''}</span>
+      <span class="pill ${s.state}">${esc(label)}</span>
+      ${s.is_secretary ? '<span class="pill sec">secretary</span>' : s.retired_secretary ? '<span class="pill close" title="A former secretary: the live one is the row with the secretary tag, or the Go to secretary button. Closing this one is safe.">old secretary</span>' : ''}
+      ${s.near_wall ? '<span class="pill close" title="Above 900k: near the one million wall, where a request fails with Prompt is too long and dictations are lost. Compact or rotate it now.">near the wall</span>' : ''}
+      ${s.close_candidate ? '<span class="pill close" title="Idle for over a day, cache cold, expensive to wake. If the work is done, close it. If not, a fresh session with a short handover is cheaper than waking this one.">close?</span>' : ''}
+    </span>
+    ${s.latest ? `<span class="latest">${esc(s.latest)}</span>` : ''}
+    ${pagesHTML(s)}
+    <span class="when">you spoke <span data-ago="${s.interacted}"></span> ago · it last moved <span data-ago="${s.activity}"></span> ago, ${esc(clock(s.activity))}${s.unseen ? '<button type="button" class="seenbtn" data-seen="' + s.sid + '">seen</button>' : ''}</span>
+  </span>`;
+  if (closing && closing.sid === s.sid) return head + confirmHTML(s);
+  return head + `
+  ${ctxCell(s)}
+  <span class="cell ${s.cache_expires ? '' : 'c-none'}" data-cache="${s.cache_expires || ''}" data-ttl="${s.cache_ttl}"></span>
+  <span class="cell r"><span class="v" data-cost="${s.cache_expires || ''}" data-warm="${s.wake_cost}" data-cold="${s.cold_cost}"></span><span class="k">to wake now</span>${s.limit ? `<span class="k" data-share="${s.cache_expires || ''}" data-warm="${esc(JSON.stringify(s.limit.warm))}" data-cold="${esc(JSON.stringify(s.limit.cold))}"></span>` : ''}</span>
+  <span class="cell r"><span class="v" data-ago="${s.started}"></span><span class="k">session age</span></span>
+  <span class="cell x">${s.is_secretary || !s.can_focus ? '' : `<button type="button" class="xbtn" data-close="${s.sid}" title="Close this session. It asks before doing anything." aria-label="Close ${esc(s.title)}, asks first">×</button>`}</span>`;
+}
+
+const pagesOpen = new Set();
+const PAGE_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M5 2H2v8h8V7M7 2h3v3M10 2 5.5 6.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+const TICK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 6.4 2.6 2.6L10 3.4" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>';
+function pageTip(p) {
+  return `${p.title}: ${p.kind === 'created' && p.publishes === 1 ? 'created' : 'updated'} ${clock(p.ts)}${p.publishes > 1 ? ', ' + p.publishes + ' publishes from this session' : ''}${p.label ? '. ' + p.label : ''}`;
+}
+function pageHTML(p) {
+  const imp = p.level === 'important', cls = imp ? ' imp' : p.level === 'minor' ? ' minor' : '';
+  const k = imp ? 'Important' : p.unseen ? (p.kind === 'created' ? 'new' : 'updated') : '';
+  return `<span class="pg${cls}"><a class="page" href="${esc(p.url)}" target="_blank" rel="noopener" data-page="${esc(p.url)}" title="${esc(pageTip(p))}">${k ? `<span class="k">${k}</span>` : ''}<span class="t">${esc(p.title)}</span>${imp && p.label ? `<span class="l">${esc(p.label)}</span>` : ''}<span class="a" data-ago="${p.ts}"></span>${PAGE_ICON}</a>`
+    + (p.unseen ? `<button type="button" class="read" data-pageread="${esc(p.url)}" title="Mark as read without opening it" aria-label="Mark ${esc(p.title)} as read">${TICK}${imp ? 'Mark read' : ''}</button>` : '') + '</span>';
+}
+function pagesHTML(s) {
+  const ps = s.pages || [];
+  if (!ps.length) return '';
+  const imps = ps.filter(p => p.level === 'important'), rest = ps.filter(p => p.level !== 'important');
+  const all = pagesOpen.has(s.sid) || !!searchWords().length;
+  const short = rest.filter((p, i) => p.unseen || i < 3), hidden = rest.length - short.length;
+  return (imps.length ? `<span class="imps">${imps.map(pageHTML).join('')}</span>` : '')
+    + (rest.length ? `<span class="pages">${(all ? rest : short).map(pageHTML).join('')}${hidden && !searchWords().length ? `<span class="pg more"><button type="button" data-pagesmore="${s.sid}">${all ? 'fewer' : '+' + hidden + ' more'}</button></span>` : ''}</span>` : '');
+}
+
+let closing = null, closingTimer;
+function confirmHTML(s) {
+  const c = closing, why = { working: 'It is working right now.', shell: 'It has a background shell running.' };
+  if (c.stage === 'busy') return `<span class="confirm"><span class="q"><b>Closing…</b></span></span>`;
+  const q = c.stage === 'active'
+    ? `<b>${why[c.active] || why.working}</b> <em>Closing interrupts it.</em> Close anyway?`
+    : `<b>Close this session?</b> Its terminal closes and the conversation stays in the history. Resuming it later would cost about ${money(c.cold_cost)}.${c.active ? ' <em>' + why[c.active] + '</em>' : ''}`;
+  return `<span class="confirm" role="group" aria-label="Confirm closing ${esc(s.title)}"><span class="q">${q}</span>
+    <span class="acts"><button type="button" class="btn danger" data-confirm="${s.sid}">${c.stage === 'active' ? 'Interrupt and close' : c.active ? 'Close…' : 'Close session'}</button><button type="button" class="btn" data-keep="1">Keep</button></span></span>`;
+}
+function setClosing(v) {
+  closing = v; clearTimeout(closingTimer);
+  if (v && v.stage !== 'busy') closingTimer = setTimeout(() => { closing = null; if (lastData) render(lastData); }, 25000);
+  if (lastData) render(lastData);
+}
+async function closeFlow(target) {
+  const open = target.closest('[data-close]'), yes = target.closest('[data-confirm]');
+  if (target.closest('[data-keep]')) return setClosing(null);
+  if (open) {
+    const j = await post('/api/close/prepare', { sid: open.dataset.close });
+    return setClosing({ sid: open.dataset.close, stage: 'ask', ...j });
+  }
+  if (yes && closing) {
+    const c = closing;
+    if (c.stage === 'ask' && c.active) return setClosing({ ...c, stage: 'active' });
+    setClosing({ ...c, stage: 'busy' });
+    try {
+      const j = await post('/api/close', { sid: c.sid, ticket: c.ticket, confirm_active: c.stage === 'active' });
+      toast(j.exited ? 'Closed. You will find it in the history.' : 'Terminal closed, but the process is still ending. Check in a moment.');
+      setClosing(null); refresh();
+    } catch (e) {
+      if (e.needs_confirm) return setClosing({ ...c, stage: 'active', active: e.needs_confirm });
+      setClosing(null); throw e;
+    }
+  }
+}
+
+function tick() {
+  const now = Date.now() / 1000 + skew;
+  document.querySelectorAll('[data-ago]').forEach(e => { e.textContent = dur(now - +e.dataset.ago); });
+  document.querySelectorAll('[data-until]').forEach(e => { e.textContent = dur(+e.dataset.until - now); });
+  document.querySelectorAll('[data-cache]').forEach(e => {
+    const exp = +e.dataset.cache, ttl = +e.dataset.ttl;
+    let cls, html;
+    if (!exp) { cls = 'c-none'; html = '<span class="v">n/a</span><span class="k">no cache yet</span>'; }
+    else if (exp > now) { cls = 'c-warm'; html = `<span class="v">warm ${dur(exp - now)}</span><span class="drain"><i style="width:${Math.min(100, (exp - now) / ttl * 100)}%"></i></span><span class="k">until the cache expires</span>`; }
+    else { cls = 'c-cold'; html = `<span class="v">cold ${dur(now - exp)}</span><span class="k">since the cache expired</span>`; }
+    e.className = 'cell ' + cls;
+    if (e.dataset.h !== html) { e.innerHTML = html; e.dataset.h = html; }
+  });
+  document.querySelectorAll('[data-cost]').forEach(e => {
+    const exp = +e.dataset.cost;
+    e.textContent = exp ? money(exp > now ? +e.dataset.warm : +e.dataset.cold) : 'n/a';
+  });
+  document.querySelectorAll('[data-share]').forEach(e => {
+    const exp = +e.dataset.share, l = exp ? JSON.parse(exp > now ? e.dataset.warm : e.dataset.cold) : null;
+    e.textContent = share(l); e.title = shareRange(l);
+  });
+  document.body.classList.toggle('stale', lastOk && Date.now() - lastOk > 20000);
+  if (lastOk && Date.now() - lastOk > 20000) $('#sub').textContent = 'Lost contact with the server. Restart it with: python3 ~/tower-of-agents/tower/server.py';
+}
+
+const readHere = new Map();
+function applyReadHere(data) {
+  if (!readHere.size) return;
+  for (const [u, [, at]] of readHere) if (Date.now() - at > 30000) readHere.delete(u);
+  const agreed = new Set();
+  for (const s of data.sessions) for (const p of s.pages || []) {
+    const r = readHere.get(p.url);
+    if (!r) continue;
+    if (!p.unseen) agreed.add(p.url);
+    else if (p.ts <= r[0]) { p.unseen = false; p.level = null; }
+  }
+  agreed.forEach(u => readHere.delete(u));
+  const all = data.sessions.flatMap(s => s.pages || []);
+  data.pages_unseen = new Set(all.filter(p => p.unseen).map(p => p.url)).size;
+  data.pages_important = new Set(all.filter(p => p.level === 'important').map(p => p.url)).size;
+}
+const APP = window.webkit?.messageHandlers?.tower;
+function markRead(urls, path, body) {
+  const r = [Date.now() / 1000 + skew + 0.5, Date.now()];
+  urls.forEach(u => readHere.set(u, r));
+  if (lastData) render(lastData);
+  return post(path, body).catch(e => { urls.forEach(u => readHere.delete(u)); toast(e.message); refresh(); throw e; });
+}
+
+let lastData = null;
+function render(data) {
+  lastData = data;
+  applyReadHere(data);
+  if (window.kitSitePages) { const all = data.sessions.flatMap(s => s.pages || []).concat(window.kitSitePages); data.pages_unseen = new Set(all.filter(p => p.unseen).map(p => p.url)).size; data.pages_important = new Set(all.filter(p => p.level === 'important').map(p => p.url)).size; }
+  if (BUILD && data.build && data.build !== BUILD) return location.reload();
+  BUILD = data.build || BUILD;
+  skew = data.now - Date.now() / 1000;
+  GRAVITY_MAX = data.gravity_max || GRAVITY_MAX;
+  const ss = data.sessions, n = k => ss.filter(s => s.state === k).length;
+  const unseen = ss.filter(s => s.unseen).length;
+  const coldTotal = ss.filter(s => !s.warm).reduce((a, s) => a + s.cold_cost, 0);
+  const closers = ss.filter(s => s.close_candidate);
+  $('#sub').textContent = `${ss.length} live sessions · refreshed ${new Date().toLocaleTimeString('en-GB')}`;
+  $('#tally').innerHTML = `
+    <div class="t-needs"><b>${n('needs_you')}</b><span>waiting on you</span></div>
+    <div class="t-working"><b>${n('working')}</b><span>working</span></div>
+    <div><b>${unseen}</b><span>new since you looked</span></div>
+    <div class="t-imp${data.pages_important ? ' on' : ''}"><b>${data.pages_important || 0}</b><span>important pages</span></div>
+    <div class="t-minor${data.pages_unseen - data.pages_important ? ' on' : ''}"><b>${(data.pages_unseen - data.pages_important) || 0}</b><span>other new pages</span></div>
+    <div><b>${ss.filter(shouldRotate).length}</b><span>past their rotate tick</span></div>
+    <div><b>${money(coldTotal)}</b><span>to wake every cold one</span></div>
+    <div><b>${closers.length}</b><span>worth closing</span></div>`;
+  document.title = (n('needs_you') ? `(${n('needs_you')}) ` : '') + 'Session Tower';
+  $('#readall').disabled = !data.pages_unseen;
+  $('#seenall').disabled = !unseen;
+  $('#appnote').hidden = !data.app_outdated;
+  $('#towernote').hidden = !data.server_outdated;
+  if (data.server_outdated) $('#towerwhat').textContent = typeof data.server_outdated === 'string' ? `An update of the Tower (${data.server_outdated}) is ready.` : 'An update of the Tower is ready.';
+
+  { const b = $('#towerrestart'); if (b && b.disabled && (!data.server_outdated || Date.now() - (window.restartAt || 0) > 60000)) { b.disabled = false; b.textContent = 'Restart the Tower'; } }
+  $('#secnote').hidden = !data.secretary_missing;
+  if (!data.secretary_missing) { $('#secrevive').disabled = false; $('#secrevive').textContent = 'Bring the secretary back'; }
+  const mem = data.memory, memEl = $('#mem');
+  memEl.hidden = !mem;
+  if (mem) memEl.innerHTML = `<span class="lead">${esc(mem.problem.replace(/^./, c => c.toUpperCase()))}</span>`
+    + (mem.level != null ? `<span>pressure <b>level ${mem.level}</b>${mem.level_name ? ' (' + esc(mem.level_name) + ')' : ''}, <span class="num">${mem.compressed} %</span> compressed</span>` : '')
+    + (mem.biggest ? `<span>biggest: ${esc(mem.biggest)}${mem.biggest_at ? ' <span class="num">(' + esc(mem.biggest_at) + ')</span>' : ''}</span>` : '')
+    + `<span>since <span class="num">${esc(mem.since)}</span> · goes away when memory is back to normal</span>`;
+
+  const L = $('#limits'), us = data.usage, accts = data.usage_accounts || [];
+
+  const meter = l => {
+      const proj = l.projected == null || l.stale ? null : Math.round(l.projected);
+      const worst = Math.max(l.used, proj || 0), lvl = l.stale ? 'ok' : worst >= 100 ? 'crit' : worst >= 80 ? 'high' : worst >= 60 ? 'watch' : 'ok';
+      return `<div class="limit lvl-${lvl}" title="${l.estimate ? esc('Estimate, not a report: ' + l.estimate) : l.source ? esc('Share of your subscription\'s ' + l.label + ' limit already used, ' + l.source + '. Pace: where this window ends if you keep the current rhythm.') : 'Share of your subscription\'s ' + esc(l.label) + ' limit already used. Pace: where this window ends if you keep the current rhythm.'}">
+        <span class="row"><b>${l.used == null ? 'n/a' : l.stale ? '0%' : (l.estimate ? 'about ' : '') + Math.round(l.used) + '%'}</b>${proj != null ? `<small>pace ${proj}%</small>` : ''}${l.estimate ? '<small>estimate</small>' : ''}</span>
+        <span class="meter" role="img" aria-label="${esc(l.label)} ${Math.round(l.used)} percent used">${proj != null ? `<s style="width:${Math.min(100, proj)}%"></s>` : ''}<i style="width:${l.stale ? 0 : Math.min(100, l.used)}%"></i></span>
+        <span class="k">${esc(l.label)} limit <em>${l.stale ? '· has reset since this reading' : !l.resets_at ? '· not started: starts with its next message' : '· resets <span data-until="' + l.resets_at + '"></span>'}</em></span></div>`;
+    };
+
+
+  L.classList.toggle('multi', accts.length > 1);
+  L.hidden = !(accts.length > 1 || (us && us.limits.length));
+  if (!L.hidden && accts.length > 1) {
+
+    const cell = ls => `<div class="cell">${ls.map(meter).join('')}</div>`;
+    L.innerHTML = '<div class="acctgrid"><span></span><span class="colh">5 hours</span><span class="colh">Week</span><span class="colh">Fable, week</span><span></span>'
+      + accts.map(a => {
+        const lims = a.default && us ? us.limits : a.limits, at = a.default && us ? us.at : a.at;
+        const name = `<span class="an" title="${esc(a.plan || '')}">${esc(a.label)}</span>`;
+        const more = (a.usable && !a.full ? `<button class="signin" data-acct="${esc(a.id)}" data-label="${esc(a.label)}" title="Its sessions then get Remote Control and the claude.ai connectors of ${esc(a.label)}, like the main account. Opens a terminal: sign in there with this account in the browser">Full sign-in</button>` : '')
+          + (at ? `<span class="asof ${data.now - at > 1800 ? 'old' : ''}">read <span data-ago="${at}"></span> ago</span>` : '');
+        if (!lims.length)
+          return name + `<span class="none" style="grid-column: span 3">${a.usable ? 'no reading yet: shows within 3 minutes of a full sign-in, or after a session on it ends a turn'
+            : 'not signed in on this Mac yet'}</span><div class="more">${a.usable ? '' : `<button class="signin" data-acct="${esc(a.id)}" data-label="${esc(a.label)}" title="Opens a terminal: sign in there with this account in the browser; its key stays in the keychain">Sign in to ${esc(a.label)}</button>`}${more}</div>`;
+        return name + cell(lims.filter(l => l.key === 'five_hour')) + cell(lims.filter(l => l.key === 'seven_day'))
+          + (lims.some(l => l.key !== 'five_hour' && l.key !== 'seven_day') ? cell(lims.filter(l => l.key !== 'five_hour' && l.key !== 'seven_day'))
+             : '<span class="none" title="Anthropic reports no limit of its own for Fable on this account: Fable counts in its 5-hour and weekly limits">none of its own</span>')
+          + `<div class="more">${more}</div>`;
+      }).join('') + '</div>';
+  } else if (!L.hidden) {
+    L.innerHTML = us.limits.map(meter).join('') + `<span class="asof ${data.now - us.at > 1800 ? 'old' : ''}">usage read <span data-ago="${us.at}"></span> ago</span>`;
+  }
+  const ls = data.limit_share;
+  $('#sharenote').hidden = !ls;
+  if (ls) {
+
+    const pk = Object.keys(ls.per_pct || {}).find(k => Number(k) === Number(ls.read_w)) || Object.keys(ls.per_pct || {})[0];
+    const pp = (pk && ls.per_pct[pk] && ls.per_pct[pk][0]) || 0;
+    $('#sharenote').innerHTML = `<b>Of 5 h</b> is what a cost takes out of your 5 hour limit. It is an estimate that improves by itself: ${ls.windows} ${ls.windows === 1 ? 'window' : 'windows'} so far (${ls.hits} where the limit was hit, ${ls.windows - ls.hits} from the usage reports). Dollars explain the windows badly; weighted tokens do (input 1, cache write 1.25 or 2, output 5, every model the same): one percent is about ${pp.toFixed(2)} million of them. <b>A cache read is not free on the limit</b> (measured overnight on 2026-09-21: a window with nothing but cache reads climbed one point per 6.3 million tokens read). The ${ls.segments} percentage steps seen so far fit best with a read weighing ${ls.read_fit} of an input token and allow ${ls.read_low} to ${ls.read_high}; every percentage shows that range when you hover it. Usage outside Claude Code on this Mac is not seen.`;
+  }
+  EVENING = !!data.evening;
+  const rs = data.rotation_samples || [];
+  if (rs.length) $('#rotnote').textContent = `Both are estimates from ${rs.length} measured rotations (${rs.map(x => x.role.replace(/_/g, ' ') + ': ' + Math.round(x.onboard_tokens / 1000) + 'k tokens to get a fresh agent up to date').join('; ')}). A session uses its own project's rotations when it has some, the others' otherwise, and everything moves as more get measured.`;
+  const v = $('#voice');
+  const hs = data.headset || {};
+  const probs = hs.problems || [];
+  const oldCli = data.claude_version && data.claude_min && data.claude_version.split('.').map(Number).some((x, i, a) => { const n = data.claude_min.split('.').map(Number); for (let j = 0; j < n.length; j++) { if ((a[j] || 0) !== (n[j] || 0)) return (a[j] || 0) < (n[j] || 0); } return false; });
+  v.hidden = !probs.length && !oldCli;
+  v.innerHTML = (oldCli ? `<span class="muted-warn"><b>Claude Code ${esc(data.claude_version)} is older than ${esc(data.claude_min)}:</b> new Opus 5.5 sessions fail their first call. spawn-session runs <code>claude update</code> before adding the model flag; running sessions keep their own binary.</span>` : '')
+    + probs.map(p => `<span class="muted-warn"><b>Voice ${esc(p.topic)} problem:</b> ${esc(p.problem)}</span>`).join('')
+    + `<span class="who">voice mode ${data.voice_mode ? 'on' : 'off'}${hs.state ? ' · headset ' + esc(hs.state) : ''}</span>`;
+  renderVoice(data);
+
+  const bays = $('#bays');
+  if (!bays.children.length) {
+    bays.innerHTML = `<section class="bay"><h2>Sessions <i></i><em>Latest first: your last word to a session, the end of its last turn, or its last page. Rows hold still while the pointer is over them. Colour shows state: orange is waiting on you, blue is working.</em></h2>
+      <div class="colhead"><span>Space</span><span>Session</span><span>Context <small>bar = 1M · ticks: cold, warm</small></span><span>Cache</span><span>Wake cost</span><span>Age</span><span></span></div>
+      <div class="rack"></div></section>`;
+  }
+  const live = new Set(), rack = $('#bays .rack'), hold = overList && document.hasFocus();
+  $('#bays h2 i').textContent = ss.length;
+  ss.forEach((s, i) => {
+    live.add(s.sid);
+    let html;
+    try { html = stripHTML(s); }
+    catch (e) {
+      console.error('strip', s.sid, e);
+      html = `<span class="cap"><b>${s.space ?? '·'}</b></span><span class="main"><span class="top"><span class="title">${esc(s.title || s.sid)}</span><span class="proj">this row could not be drawn: ${esc(e.message)}</span></span></span>`;
+    }
+    let el = nodes.get(s.sid);
+    if (!el) {
+      el = document.createElement('div');
+      el.tabIndex = 0; el.setAttribute('role', 'button'); el.dataset.sid = s.sid;
+      nodes.set(s.sid, el);
+    }
+    if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+    el.className = `strip s-${s.state}` + (s.focused ? ' is-here' : '') + ((s.pages || []).some(p => p.level === 'important') ? ' has-imp' : (s.pages || []).some(p => p.level === 'minor') ? ' has-minor' : '');
+    el.setAttribute('aria-disabled', s.can_focus ? 'false' : 'true');
+    el.setAttribute('aria-label', `${s.title}, ${s.state.replace('_', ' ')}, space ${s.space ?? 'unknown'}. Jump to this session.`);
+    if (!el.parentNode) rack.insertBefore(el, hold ? null : rack.children[i] || null);
+    else if (!hold && rack.children[i] !== el) rack.insertBefore(el, rack.children[i] || null);
+  });
+  for (const el of [...rack.children]) if (!live.has(el.dataset.sid)) el.remove();
+  if (closing && !live.has(closing.sid)) closing = null;
+  for (const sid of [...nodes.keys()]) if (!live.has(sid)) nodes.delete(sid);
+  filterStrips();
+  tick();
+}
+
+let overList = false;
+$('#bays').addEventListener('mouseenter', () => { overList = true; });
+$('#bays').addEventListener('mouseleave', () => { overList = false; if (lastData) render(lastData); });
+window.addEventListener('blur', () => { if (lastData) render(lastData); });
+
+const Q = $('#q');
+const searchWords = () => Q.value.toLowerCase().split(/\s+/).filter(Boolean);
+function haystack(s) {
+  return [s.title, s.cwd, s.model, s.latest, s.last_prompt, s.reason, ...(s.pages || []).flatMap(p => [p.title, p.label])].join('\n').toLowerCase();
+}
+function filterStrips() {
+  const words = searchWords(), ss = (lastData && lastData.sessions) || [];
+  let shown = 0;
+  for (const s of ss) {
+    const el = nodes.get(s.sid), hit = words.every(w => haystack(s).includes(w));
+    if (el) el.hidden = !hit;
+    shown += hit;
+  }
+  const rack = $('#bays .rack');
+  let none = $('#nomatch');
+  if (words.length && !shown && rack) {
+    if (!none) { none = document.createElement('div'); none.id = 'nomatch'; none.className = 'nomatch'; rack.after(none); }
+    none.innerHTML = `No live session holds “${esc(Q.value.trim())}”. <a href="/history?q=${encodeURIComponent(Q.value.trim())}">Search the closed sessions</a>.`;
+  } else if (none) none.remove();
+  if (rack) $('#bays h2 i').textContent = words.length ? `${shown} of ${ss.length}` : ss.length;
+  if (!window.CSS || !CSS.highlights) return;
+  CSS.highlights.delete('q');
+  if (!words.length) return;
+  const ranges = [];
+  for (const el of document.querySelectorAll('#bays .strip:not([hidden]) .main')) {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode());) {
+      const t = n.data.toLowerCase();
+      for (const w of words) for (let i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + w.length)) { const r = new Range(); r.setStart(n, i); r.setEnd(n, i + w.length); ranges.push(r); }
+    }
+  }
+  CSS.highlights.set('q', new Highlight(...ranges));
+}
+window.towerFind = () => { Q.focus(); Q.select(); };
+Q.addEventListener('input', () => lastData && render(lastData));
+Q.addEventListener('keydown', e => { if (e.key === 'Escape') { Q.value = ''; if (lastData) render(lastData); Q.blur(); } });
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f' && document.activeElement !== Q) { e.preventDefault(); towerFind(); }
+});
+
+let toastTimer;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 3200); }
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Request failed'), j);
+  return j;
+}
+async function refresh() {
+  try {
+    const r = await fetch('/api/sessions');
+    const d = await r.json();
+    boot.done();
+    render(d);
+    lastOk = Date.now();
+  } catch (e) {
+    if (e instanceof TypeError && !lastOk) boot.down = true;
+
+    const t = $('#sub'); if (t && e && e.message) t.textContent = 'PAGE ERROR: ' + e.message + '. Report it as an issue on the kit’s repository.';
+    console.error(e);
+  }
+}
+async function act(target) {
+  const seenBtn = target.closest('[data-seen]'), page = target.closest('[data-page]'), more = target.closest('[data-pagesmore]'), read = target.closest('[data-pageread]');
+  try {
+    if (seenBtn) { await post('/api/seen', { sid: seenBtn.dataset.seen }); return refresh(); }
+    if (read) return markRead([read.dataset.pageread], '/api/page/seen', { url: read.dataset.pageread }).catch(() => {});
+    if (page && APP) {
+      APP.postMessage({ open: page.dataset.page, title: page.querySelector('.t')?.textContent || '' });
+      return markRead([page.dataset.page], '/api/page/opened', { url: page.dataset.page }).catch(() => {});
+    }
+    if (page) { await markRead([page.dataset.page], '/api/page/open', { url: page.dataset.page }); return toast('Opened in your browser'); }
+    if (more) { const sid = more.dataset.pagesmore; pagesOpen.has(sid) ? pagesOpen.delete(sid) : pagesOpen.add(sid); return render(lastData); }
+    if (target.closest('[data-close], .confirm')) return await closeFlow(target);
+    const strip = target.closest('.strip');
+    if (!strip) return;
+    if (strip.getAttribute('aria-disabled') === 'true') return toast('This session has no terminal window to jump to.');
+    await jump(strip.dataset.sid);
+  } catch (e) { toast(e.message); }
+}
+async function jump(sid) {
+  toast('Jumping…');
+  const j = await post('/api/focus', { sid });
+  toast(j.space ? 'Jumped to space ' + j.space : 'Brought the session forward');
+  refresh();
+}
+$('#bays').addEventListener('click', e => { if (e.target.closest('[data-page]')) e.preventDefault(); act(e.target); });
+$('#bays').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('strip')) { e.preventDefault(); act(e.target); } });
+$('#gosec').addEventListener('click', async () => {
+
+  if (window.towerSecretaryPane && window.webkit && webkit.messageHandlers && webkit.messageHandlers.tower) return webkit.messageHandlers.tower.postMessage({ secretary: true });
+  toast('Jumping to the secretary…'); try { const j = await post('/api/focus', { secretary: true }); toast(j.space ? 'Secretary, on space ' + j.space : j.message || 'Secretary brought forward'); refresh(); } catch (e) { toast(e.message); } });
+$('#limits').addEventListener('click', async e => {
+  const b = e.target.closest('.signin'); if (!b) return;
+  b.disabled = true;
+  try { await post('/api/account/signin', { id: b.dataset.acct }); toast('A terminal opened: sign in there with ' + (b.dataset.label || 'that account') + ' in the browser'); }
+  catch (err) { toast(err.message); b.disabled = false; }
+});
+$('#seenall').addEventListener('click', async () => { try { await post('/api/seen', { all: true }); toast('New tags cleared on every session'); refresh(); } catch (e) { toast(e.message); } });
+$('#readall').addEventListener('click', async () => {
+  const urls = lastData ? [...new Set(lastData.sessions.flatMap(s => (s.pages || []).filter(p => p.unseen).map(p => p.url)))] : [];
+  try { await markRead(urls, '/api/page/seen', { all: true }); toast(urls.length === 1 ? 'One page marked read' : urls.length + ' pages marked read'); } catch (e) {}
+});
+
+const VP = $('#vpanel'), VB = $('#vbtn'), voiceGone = new Set();
+let voiceErr = '';
+function renderVoice(data) {
+  if (!data) return;
+  voiceForget(data, voiceGone);
+  const notes = voiceNotes(data, voiceGone);
+  const nb = VB.querySelector('.n');
+  nb.hidden = !notes.length; nb.textContent = notes.length;
+  VB.classList.toggle('on', notes.length > 0);
+  if (VP.hidden) return;
+  const html = voiceNotesHTML(data, notes, Date.now() / 1000 + skew, voiceErr, voiceGone);
+  if (VP.dataset.h === html) return;
+  const top = VP.querySelector('.vlist')?.scrollTop || 0;
+  VP.innerHTML = html; VP.dataset.h = html;
+  if (VP.querySelector('.vlist')) VP.querySelector('.vlist').scrollTop = top;
+}
+function voiceOpen(open) {
+  VP.hidden = !open; VB.setAttribute('aria-expanded', open);
+  if (open) { voiceErr = ''; renderVoice(lastData); }
+}
+async function markVoice(ids) {
+  ids.forEach(id => voiceGone.add(id)); voiceErr = ''; renderVoice(lastData);
+  try {
+    const j = await post('/api/voice/read', { ids });
+    toast(voiceReadToast(ids, j));
+  } catch (e) {
+    ids.forEach(id => voiceGone.delete(id)); voiceErr = 'Not marked read: ' + e.message; renderVoice(lastData);
+  }
+}
+VB.addEventListener('click', () => voiceOpen(VP.hidden));
+VP.addEventListener('click', e => {
+  if (voiceMarkedClick(e, post, toast, () => renderVoice(lastData))) return;
+  if (voiceTriageClick(e, post, toast)) return;
+  const one = e.target.closest('[data-vread]'), go = e.target.closest('[data-vgo]'), pg = voicePageClick(e);
+  if (pg) {
+
+    if (pg.read) pg.external ? setTimeout(() => markVoice([pg.read]), 0) : markVoice([pg.read]);
+    if (pg.external) return;
+    voiceOpen(false);
+    if (APP) { APP.postMessage({ open: pg.url, title: pg.title }); return markRead([pg.url], '/api/page/opened', { url: pg.url }).catch(() => {}); }
+    return markRead([pg.url], '/api/page/open', { url: pg.url }).then(() => toast('Opened in your browser')).catch(() => {});
+  }
+  if (one) return markVoice([one.dataset.vread]);
+  if (go) return jump(go.dataset.vgo).catch(err => toast(err.message));
+  if (e.target.closest('[data-vall]')) markVoice([...VP.querySelectorAll('[data-vread]')].map(b => b.dataset.vread));
+});
+
+document.addEventListener('click', e => { if (!VP.hidden && !e.composedPath().some(n => n === VP || n === VB)) voiceOpen(false); });
+
+$('#secrevive').addEventListener('click', async () => {
+  $('#secrevive').disabled = true;
+  try { const r = await post('/api/secretary/revive', {}); toast(r.how === 'started' ? 'A new secretary is starting; it will read what you said meanwhile' : 'The secretary is back: ' + (r.name || '')); }
+  catch (e) { toast(e.message); $('#secrevive').disabled = false; }
+});
+$('#towerrestart').addEventListener('click', async () => {
+  $('#towerrestart').disabled = true; window.restartAt = Date.now();
+  try { const r = await post('/api/tower/restart', {}); toast(r && r.app ? 'Restarting: the Tower closes and opens again with the update' : 'Restarting the Tower: back in about fifteen seconds'); } catch (e) { toast(e.message); }
+});
+$('#apprestart').addEventListener('click', async () => { try { await post('/api/app/restart', {}); toast('Restarting the Tower app…'); } catch (e) { toast(e.message); } });
+
+function rbRow(r) {
+  const last = r.interacted ? dur(Date.now() / 1000 - r.interacted) + ' ago' : '';
+  const st = r.auto ? (r.auto_result ? esc(r.auto_result) : 'reopens by itself shortly') : '';
+  const cost = r.wake_cost != null ? money(r.wake_cost) + (r.wake_limit ? ' · ' + share(r.wake_limit).replace('about ', '').replace(' of 5 h', '') : '') : '';
+  return `<div class="rb-row${r.auto ? ' auto' : ''}"><span><span class="t">${esc(r.title)}</span><span class="p">${esc(r.cwd || r.project || '')}</span></span>
+    <span><span class="v">${last}</span><span class="k">last used${st ? ' · ' + st : ''}</span></span>
+    <span><span class="v">${Math.round((r.context || 0) / 1000)}k${cost ? ' · ' + cost : ''}</span><span class="k">context · first answer</span></span>
+    <span class="acts">${r.resumable ? `<button type="button" class="btn go" data-rbresume="${esc(r.sid)}">Resume</button>` : '<span class="k">folder gone</span>'}<a class="btn" href="/session/${esc(r.sid)}">Read</a><button type="button" class="btn" data-rbdismiss="${esc(r.sid)}">Leave closed</button></span></div>`;
+}
+async function rebootRefresh() {
+  try {
+    const d = await (await fetch('/api/reboot')).json();
+    const ready = $('#rbready'), bay = $('#rbbay');
+    ready.hidden = d.state !== 'ready';
+    if (d.state === 'ready') ready.innerHTML = `<b>Ready for the restart:</b> ${d.count} open sessions saved at ${esc(clock(d.at))}. After it, the ${d.auto} you were working on reopen by themselves and the others wait here, one click each.`;
+    const rows = d.state === 'after' ? (d.sessions || []) : [];
+    bay.hidden = !rows.length;
+    $('#rbcount').textContent = rows.length;
+    const html = rows.map(rbRow).join('');
+    if ($('#rbrack').dataset.h !== html) { $('#rbrack').innerHTML = html; $('#rbrack').dataset.h = html; }
+  } catch (e) { console.error('reboot list', e); }
+}
+$('#rbbay').addEventListener('click', async e => {
+  const res = e.target.closest('[data-rbresume]'), dis = e.target.closest('[data-rbdismiss]'), all = e.target.closest('#rbdismissall');
+  try {
+    if (res) { res.disabled = true; toast('Opening the session…'); const j = await post('/api/reboot/resume', { sid: res.dataset.rbresume }); toast(j.space ? 'Resumed on space ' + j.space + '. It is back on the Tower.' : 'Resumed in a new window.'); }
+    else if (dis) { await post('/api/reboot/dismiss', { sid: dis.dataset.rbdismiss }); toast('Left closed. It stays in the History.'); }
+    else if (all) { await post('/api/reboot/dismiss', { all: true }); toast('List cleared. Every session stays in the History.'); }
+    else return;
+    rebootRefresh(); refresh();
+  } catch (err) { toast(err.message); if (res) res.disabled = false; }
+});
+rebootRefresh();
+setInterval(rebootRefresh, 10000);
+
+refresh();
+setInterval(() => refresh(), 4000);
+setInterval(tick, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>

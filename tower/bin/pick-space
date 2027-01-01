@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""pick-space"""
+import fnmatch, json, os, shutil, subprocess, sys
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HOME = os.path.expanduser('~')
+YABAI = shutil.which('yabai') or '/opt/homebrew/bin/yabai'
+
+def load_themes():
+    try:
+        return json.load(open(os.path.join(HERE, 'themes.json')))
+    except Exception:
+        return {'cap': 6, 'candidates': [3, 4, 5, 6], 'workspaces': {}}
+
+def counts(spaces):
+    c = {s: 0 for s in spaces}
+    try:
+        ws = json.loads(subprocess.run([YABAI, '-m', 'query', '--windows'], capture_output=True, text=True, timeout=5).stdout or '[]')
+    except Exception:
+        ws = []
+    for w in ws:
+        if str(w.get('app', '')).startswith('iTerm') and (not w.get('is-minimized')) and (w.get('space') in c):
+            c[w['space']] += 1
+    return c
+
+def folders_of(cwd):
+    if not cwd:
+        return []
+    p = os.path.abspath(os.path.expanduser(cwd)).rstrip('/')
+    if p == HOME.rstrip('/'):
+        return ['home']
+    rel = p[len(HOME) + 1:] if p.startswith(HOME + '/') else p.lstrip('/')
+    parts = [x for x in rel.split('/') if x]
+    return list(reversed(parts))
+
+def themed(themes, cwd, title):
+    t = (title or '').strip().lower()
+    order = list(themes.get('workspaces', {}).items())
+    if t:
+        for ws, rule in order:
+            if any((fnmatch.fnmatch(t, g.lower()) for g in rule.get('titles', []))):
+                return (int(ws), 'title matches %s' % rule.get('theme', ws))
+    for f in folders_of(cwd):
+        for ws, rule in order:
+            if any((fnmatch.fnmatch(f.lower(), g.lower()) for g in rule.get('folders', []))):
+                return (int(ws), 'folder %s is %s' % (f, rule.get('theme', ws)))
+    return (None, None)
+
+def main(argv):
+    cwd = title = None
+    verbose = False
+    it = iter(argv)
+    for a in it:
+        if a == '--cwd':
+            cwd = next(it, None)
+        elif a == '--title':
+            title = next(it, None)
+        elif a in ('--verbose', '-v'):
+            verbose = True
+    themes = load_themes()
+    cands = [int(x) for x in os.environ.get('TOWER_SPAWN_SPACES', '').split()] or [int(x) for x in themes.get('candidates', [3, 4, 5, 6])]
+    cap = int(os.environ.get('TOWER_SPACE_CAP') or themes.get('cap', 6))
+    want, why = themed(themes, cwd, title)
+    spaces = sorted(set(cands + ([want] if want else [])))
+    c = counts(spaces)
+    if want is not None:
+        if c[want] < cap:
+            pick = want
+        else:
+            pick = min(cands, key=lambda s: (c[s], s))
+            why += ', but workspace %d is full: least loaded instead' % want
+    else:
+        pick = next((s for s in cands if c[s] < cap), None)
+        why = 'no theme: first with room'
+        if pick is None:
+            pick = min(cands, key=lambda s: (c[s], s))
+            why = 'no theme, all full: least loaded'
+    if verbose:
+        for s in spaces:
+            theme = themes.get('workspaces', {}).get(str(s), {}).get('theme', '')
+            print('space %d: %d window%s%s%s' % (s, c[s], '' if c[s] == 1 else 's', '  ' + theme if theme else '', '  <- ' + why if s == pick else ''))
+    print(pick)
+if __name__ == '__main__':
+    main(sys.argv[1:])

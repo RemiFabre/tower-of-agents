@@ -1,0 +1,514 @@
+#!/usr/bin/python3 -I
+"""heavy"""
+import json, os, re, signal, subprocess, sys, time
+STATE = os.environ.get('HEAVY_STATE', os.path.expanduser('~/.local/state/heavy'))
+FLOOR_PCT = float(os.environ.get('HEAVY_FLOOR_PCT', 30))
+SERVER = os.path.exists(os.path.expanduser('~/.config/heavy/full-by-default'))
+MAX_JOBS = int(os.environ.get('HEAVY_MAX_JOBS', 8 if SERVER else 4))
+PREVIEW_MAX = int(os.environ.get('HEAVY_PREVIEW_MAX', 6 if SERVER else 2))
+
+def _scaled_default_gb():
+    try:
+        gb = float(os.environ.get('HEAVY_RAM_GB') or int(subprocess.run(['/usr/sbin/sysctl', '-n', 'hw.memsize'], capture_output=True, text=True, timeout=5).stdout) / 2 ** 30)
+    except Exception:
+        gb = 36.0
+    return max(16.0, float(round(gb * 0.44)))
+TOTAL_MAX_GB = float(os.environ.get('HEAVY_TOTAL_MAX_GB', _scaled_default_gb()))
+JOB_MAX_GB = float(os.environ.get('HEAVY_JOB_MAX_GB', _scaled_default_gb()))
+DANGER_COMPRESSED = float(os.environ.get('HEAVY_DANGER_COMPRESSED', 50))
+POLL = float(os.environ.get('HEAVY_POLL', 5))
+SIZE_EVERY = float(os.environ.get('HEAVY_SIZE_EVERY', 30))
+WAIT_EVERY = float(os.environ.get('HEAVY_WAIT_EVERY', 10))
+FRESH_S = float(os.environ.get('HEAVY_FRESH_S', 120))
+COOLDOWN_S = float(os.environ.get('HEAVY_COOLDOWN_S', 30))
+STOPPED = 75
+TASKPOLICY = '/usr/sbin/taskpolicy'
+USAGE = 'usage: heavy [--full|--low] [--preview] [--first] [--render] -g <expected GB> -n "<short name>" -- <command> [args...] | heavy --status | heavy --main "<name part>[|<other part>]" [--label "<job>"] [--by <session>] | heavy --main off'
+JOBS, QUEUE, LOCK = (STATE + '/jobs', STATE + '/queue', STATE + '/.lock')
+MAIN_FILE, MAIN_TTL = (STATE + '/main.json', 24 * 3600)
+BATT_ADMIT = float(os.environ.get('HEAVY_BATT_ADMIT', 40))
+BATT_HOLD = float(os.environ.get('HEAVY_BATT_HOLD', 25))
+BATT_RESUME = float(os.environ.get('HEAVY_BATT_RESUME', 50))
+RENDER_MAX = int(os.environ.get('HEAVY_RENDER_MAX', 4 if SERVER else 2))
+RENDER_MARKS = ()
+DISK_FLOOR_DEFAULT = 50.0
+ME = os.getpid()
+
+def say(msg):
+    try:
+        print('heavy: ' + msg, file=sys.stderr, flush=True)
+    except OSError:
+        pass
+
+def log(msg):
+    try:
+        with open(STATE + '/heavy.log', 'a') as f:
+            f.write('%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), msg))
+    except OSError:
+        pass
+
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+def ram_gb():
+    if os.environ.get('HEAVY_RAM_GB'):
+        return float(os.environ['HEAVY_RAM_GB'])
+    out = sh('/usr/sbin/sysctl', '-n', 'hw.memsize').strip()
+    return int(out) / 2 ** 30 if out.isdigit() and int(out) > 0 else None
+
+def reading():
+    if os.environ.get('HEAVY_READING_FILE'):
+        try:
+            level, compressed, free = open(os.environ['HEAVY_READING_FILE']).read().split()[:3]
+            return {'level': int(level), 'compressed': float(compressed), 'free': float(free)}
+        except (OSError, ValueError):
+            return None
+    level = sh('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level').strip()
+    free = sh('/usr/sbin/sysctl', '-n', 'kern.memorystatus_level').strip()
+    mem = sh('/usr/sbin/sysctl', '-n', 'hw.memsize').strip()
+    page = sh('/usr/sbin/sysctl', '-n', 'hw.pagesize').strip()
+    m = re.search('Pages occupied by compressor:\\s+(\\d+)', sh('/usr/bin/vm_stat'))
+    if not (level.isdigit() and free.isdigit() and mem.isdigit() and page.isdigit() and m and (int(mem) > 0)):
+        return None
+    compressed = int(m.group(1)) * int(page) * 100 / int(mem)
+    if compressed > 100 or int(free) > 100:
+        return None
+    return {'level': int(level), 'compressed': compressed, 'free': float(free)}
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+class Lock:
+
+    def __enter__(self):
+        told = False
+        while True:
+            try:
+                os.mkdir(LOCK)
+                try:
+                    open(LOCK + '/pid', 'w').write(str(ME))
+                except OSError:
+                    pass
+                return self
+            except FileExistsError:
+                try:
+                    holder = int(open(LOCK + '/pid').read())
+                except (OSError, ValueError):
+                    holder = None
+                try:
+                    age = time.time() - os.stat(LOCK).st_mtime
+                except OSError:
+                    continue
+                if holder and (not alive(holder)) or age > 30:
+                    self.__exit__()
+                    continue
+                time.sleep(0.1)
+            except OSError as e:
+                if not told:
+                    say('cannot take the lock (%s): still waiting' % e.strerror)
+                    told = True
+                time.sleep(2)
+
+    def __exit__(self, *a):
+        for p in (LOCK + '/pid', LOCK):
+            try:
+                os.rmdir(p) if p == LOCK else os.remove(p)
+            except OSError:
+                pass
+
+def records(folder):
+    out = []
+    for f in sorted(os.listdir(folder)):
+        try:
+            r = json.load(open(os.path.join(folder, f)))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(r, dict) or not isinstance(r.get('heavy_pid'), int):
+            continue
+        if not alive(r['heavy_pid']):
+            for x in (f, f + '.stop'):
+                try:
+                    os.remove(os.path.join(folder, x))
+                except OSError:
+                    pass
+            continue
+        out.append(r)
+    return out
+
+def write(folder, rec):
+    tmp = '%s/.%d.tmp' % (folder, rec['heavy_pid'])
+    json.dump(rec, open(tmp, 'w'))
+    os.replace(tmp, '%s/%d' % (folder, rec['heavy_pid']))
+
+def remove(folder, pid):
+    for x in ('%s/%d' % (folder, pid), '%s/%d.stop' % (folder, pid)):
+        try:
+            os.remove(x)
+        except OSError:
+            pass
+
+def sizes_mb(jobs):
+    if os.environ.get('HEAVY_SIZES_FILE'):
+        try:
+            named = dict((l.split()[:2] for l in open(os.environ['HEAVY_SIZES_FILE']) if l.strip()))
+        except (OSError, ValueError):
+            named = {}
+        return {j['heavy_pid']: float(named.get(j['name'], 0)) for j in jobs}
+    groups = {}
+    for line in sh('/bin/ps', '-A', '-o', 'pid=,pgid=').splitlines():
+        p = line.split()
+        if len(p) == 2:
+            groups[int(p[0])] = int(p[1])
+    mem = {}
+    for line in sh('/usr/bin/top', '-l', '1', '-o', 'mem', '-n', '80', '-stats', 'pid,mem').splitlines():
+        m = re.match('\\s*(\\d+)\\s+([\\d.]+)([KMGB])', line)
+        if m:
+            mem[int(m.group(1))] = float(m.group(2)) * {'K': 1 / 1024, 'M': 1, 'G': 1024, 'B': 1 / 2 ** 20}[m.group(3)]
+    out = {}
+    for j in jobs:
+        out[j['heavy_pid']] = sum((mb for pid, mb in mem.items() if groups.get(pid) == j['pgid']))
+    return out
+
+def battery():
+    fake = os.environ.get('HEAVY_FAKE_BATT_FILE')
+    try:
+        if fake:
+            pct, st = open(fake).read().strip().split(',')
+            return (float(pct), st.strip() in ('charging', 'charged'))
+        cache = STATE + '/battery.json'
+        try:
+            c = json.load(open(cache))
+            if time.time() - c['at'] < 30:
+                return None if c['pct'] is None else (c['pct'], c['charging'])
+        except (OSError, ValueError, KeyError):
+            pass
+        out = sh('/usr/bin/pmset', '-g', 'batt')
+        m = re.search('(\\d+)%;\\s*([a-z ]+);', out)
+        val = (float(m.group(1)), m.group(2).strip() in ('charging', 'charged', 'finishing charge')) if m else None
+        tmp = cache + '.%d' % os.getpid()
+        json.dump({'at': time.time(), 'pct': val[0] if val else None, 'charging': val[1] if val else None}, open(tmp, 'w'))
+        os.replace(tmp, cache)
+        return val
+    except Exception:
+        return None
+
+def main_job():
+    try:
+        m = json.load(open(MAIN_FILE))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict) or not m.get('match') or time.time() - m.get('at', 0) > MAIN_TTL:
+        return None
+    return m
+
+def is_main(name, m):
+    return bool(m) and any((p.lower() in (name or '').lower() for p in m['match']))
+
+def main_active(m, jobs=None, queue=None):
+    if not m:
+        return False
+    jobs = records(JOBS) if jobs is None else jobs
+    queue = records(QUEUE) if queue is None else queue
+    return any((is_main(r.get('name'), m) for r in jobs + queue))
+
+def disk_floor():
+    try:
+        return float(os.environ.get('HEAVY_DISK_FLOOR_GB', DISK_FLOOR_DEFAULT))
+    except ValueError:
+        return 0.0
+
+def disk_free_gb():
+    try:
+        st = os.statvfs(os.path.expanduser('~'))
+        return st.f_bavail * st.f_frsize / 1000000000.0
+    except Exception:
+        return None
+
+def is_render_cmd(cmd):
+    text = ' '.join(cmd)
+    if any((m in text for m in RENDER_MARKS)):
+        return True
+    for a in cmd[:4]:
+        if a.endswith(('.sh', '.zsh', '.bash')) and os.path.isfile(a):
+            try:
+                with open(a, errors='replace') as f:
+                    head = f.read(65536)
+                if any((m in head for m in RENDER_MARKS)):
+                    return True
+            except OSError:
+                pass
+    return False
+
+def is_render(rec):
+    if 'render' in rec:
+        return bool(rec['render'])
+    return any((m in rec.get('cmd', '') for m in RENDER_MARKS))
+
+def admissible(me, gb, ram, preview=False, name='', render=False):
+    jobs, queue = (records(JOBS), records(QUEUE))
+    b = battery()
+    if b and (not b[1]) and (b[0] < BATT_ADMIT):
+        return 'battery at %.0f %% and not charging (a weak charger?): no new job below %.0f %%' % (b[0], BATT_ADMIT)
+    try:
+        quiet = float(open(os.path.expanduser('~/.config/heavy/quiet-until')).read().split()[0])
+    except Exception:
+        quiet = 0
+    if time.time() < quiet:
+        return 'quiet hours until %s: jobs wait (remove ~/.config/heavy/quiet-until to lift)' % time.strftime('%a %d %b %H:%M', time.localtime(quiet))
+    free_gb, floor = (disk_free_gb(), disk_floor())
+    if free_gb is not None and free_gb < floor:
+        return 'disk nearly full (%.0f GB free, floor %.0f GB): jobs wait until files are cleared' % (free_gb, floor)
+
+    def disk_held(q):
+        try:
+            f = float(q.get('disk_floor', DISK_FLOOR_DEFAULT))
+        except (TypeError, ValueError):
+            f = DISK_FLOOR_DEFAULT
+        return q['heavy_pid'] != me and free_gb is not None and (free_gb < f)
+    m = main_job()
+    if m and main_active(m, jobs, queue):
+        if not is_main(name, m):
+            return 'held for the main job "%s"' % m.get('label', '/'.join(m['match']))
+        jobs = [j for j in jobs if is_main(j.get('name'), m)]
+        queue = [q for q in queue if is_main(q.get('name'), m)]
+    lane = [q for q in queue if bool(q.get('preview')) == bool(preview) and is_render(q) == bool(render) and (not disk_held(q))]
+    first = min(lane, key=lambda q: (not q.get('first'), q['since'], q['heavy_pid']), default=None)
+    if first and first['heavy_pid'] != me:
+        return 'queued behind "%s"' % first['name']
+    if render:
+        renders = [j for j in jobs if is_render(j)]
+        if preview:
+            if len(renders) >= RENDER_MAX and any((j.get('preview') for j in renders)):
+                return '%d renders already running (at most %d, a preview among them)' % (len(renders), RENDER_MAX)
+        else:
+            if any((q.get('preview') and is_render(q) and (q['heavy_pid'] != me) and (not disk_held(q)) for q in queue)):
+                return 'a preview render waits: it goes first'
+            if len(renders) >= RENDER_MAX:
+                return '%d renders already running (at most %d)' % (len(renders), RENDER_MAX)
+    mine = [j for j in jobs if bool(j.get('preview')) == bool(preview)]
+    if preview:
+        if len(mine) >= PREVIEW_MAX:
+            return '%d previews already running (at most %d)' % (len(mine), PREVIEW_MAX)
+    else:
+        if len(mine) >= MAX_JOBS:
+            return '%d heavy jobs already running (at most %d)' % (len(mine), MAX_JOBS)
+        if sum((j['gb'] for j in mine)) + gb > TOTAL_MAX_GB:
+            return 'heavy jobs would declare %.0f GB together (at most %.0f)' % (sum((j['gb'] for j in mine)) + gb, TOTAL_MAX_GB)
+    r = reading()
+    if r is None:
+        return 'memory reading unavailable'
+    if r['level'] >= 4 or r['compressed'] >= DANGER_COMPRESSED - 5:
+        return 'the Mac is near its limit (pressure level %d, %.0f %% compressed)' % (r['level'], r['compressed'])
+    fresh = sum((j['gb'] for j in jobs if time.time() - j['start'] < FRESH_S))
+    after = r['free'] / 100 * ram - fresh - gb
+    if after < FLOOR_PCT / 100 * ram:
+        return 'only %.0f GB would stay free (%.0f GB needed)' % (after, FLOOR_PCT / 100 * ram)
+    return None
+
+def stop(job, reason):
+    try:
+        open('%s/%d.stop' % (JOBS, job['heavy_pid']), 'w').write(reason)
+        os.killpg(job['pgid'], signal.SIGTERM)
+        os.killpg(job['pgid'], signal.SIGCONT)
+    except OSError:
+        pass
+    log('stopped "%s" (%s)' % (job['name'], reason))
+
+def safety_net(r):
+    with Lock():
+        stamp = STATE + '/last_stop'
+        if os.path.exists(stamp) and time.time() - os.stat(stamp).st_mtime < COOLDOWN_S:
+            return
+        jobs = [j for j in records(JOBS) if not os.path.exists('%s/%d.stop' % (JOBS, j['heavy_pid']))]
+        if not jobs:
+            return
+        size = sizes_mb(jobs)
+        victim = max(jobs, key=lambda j: (size.get(j['heavy_pid'], 0), j['start']))
+        stop(victim, 'the Mac reached its danger level: pressure level %d, %.0f %% compressed; it used %.1f GB' % (r['level'], r['compressed'], size.get(victim['heavy_pid'], 0) / 1024))
+        open(stamp, 'w').close()
+
+def status():
+    r, ram = (reading(), ram_gb())
+    if r:
+        print('Mac: pressure level %d (1 normal, 2 warning, 4 critical), %.0f %% compressed, %.0f %% free%s' % (r['level'], r['compressed'], r['free'], ' (%.0f GB)' % (r['free'] / 100 * ram) if ram else ''))
+    else:
+        print('Mac: memory reading unavailable')
+    jobs, queue = (records(JOBS), records(QUEUE))
+    m = main_job()
+    if m:
+        print('MAIN JOB: %s (jobs named %s), set %s by %s%s' % (m.get('label', '?'), ' or '.join(('"%s"' % x for x in m['match'])), time.strftime('%H:%M', time.localtime(m.get('at', 0))), m.get('by', '?'), ': other jobs wait or pause while it runs' if main_active(m, jobs, queue) else ': none of its jobs here, so nothing is held'))
+    print('running: %d' % len(jobs) + ('' if jobs else ' (none)'))
+    for j in jobs:
+        print('  %-24s %4.0f GB declared, %4.0f min, %s, %s' % ((('[HELD] ' if j.get('held') else '') + j['name'])[:24], j['gb'], (time.time() - j['start']) / 60, 'FULL POWER' if j.get('full') else 'low priority' if 'full' in j else 'normal priority', j['cwd']))
+    print('waiting: %d' % len(queue) + ('' if queue else ' (none)'))
+    for q in sorted(queue, key=lambda q: (not q.get('preview'), q['since'])):
+        print('  %-24s %4.0f GB declared, %4.0f min, %s' % ((('[preview] ' if q.get('preview') else '') + q['name'])[:24], q['gb'], (time.time() - q['since']) / 60, q['cwd']))
+    print('limits: at most %d renders at once (one more for a preview); ' % RENDER_MAX + '%.0f %% left free after each start, at most %d jobs and %.0f GB declared together, %.0f GB per job; stops the largest at level 4 or %.0f %% compressed; ' % (FLOOR_PCT, MAX_JOBS, TOTAL_MAX_GB, JOB_MAX_GB, DANGER_COMPRESSED) + ('jobs run at FULL POWER unless --low' if SERVER else 'jobs run at low priority unless --full'))
+
+def main(argv):
+    if argv[:1] == ['--main']:
+        os.makedirs(STATE, exist_ok=True)
+        if len(argv) < 2:
+            m = main_job()
+            print(json.dumps(m) if m else 'main job: off')
+            return 0
+        if argv[1] in ('off', 'none', ''):
+            try:
+                os.remove(MAIN_FILE)
+            except OSError:
+                pass
+            log('main job off')
+            print('main job: off')
+            return 0
+        rest, label, by = (argv[2:], None, os.environ.get('HEAVY_BY', os.environ.get('USER', '?')))
+        while rest:
+            k = rest.pop(0)
+            if k == '--label' and rest:
+                label = rest.pop(0)
+            elif k == '--by' and rest:
+                by = rest.pop(0)
+        m = {'match': [x.strip() for x in argv[1].split('|') if x.strip()], 'label': label or argv[1], 'by': by, 'at': time.time()}
+        tmp = MAIN_FILE + '.tmp'
+        json.dump(m, open(tmp, 'w'))
+        os.replace(tmp, MAIN_FILE)
+        log('main job on: %s (%s) by %s' % (m['label'], '|'.join(m['match']), by))
+        print('main job: %s, jobs named %s; other jobs wait or pause while it runs here' % (m['label'], ' or '.join(m['match'])))
+        return 0
+    if argv[:1] in (['--status'], ['-s']):
+        for d in (JOBS, QUEUE):
+            os.makedirs(d, exist_ok=True)
+        status()
+        return 0
+    gb, name, full, preview, first, render = (3.0, None, SERVER, False, False, None)
+    while argv and argv[0] != '--':
+        flag = argv.pop(0)
+        if flag in ('-g', '--gb') and argv:
+            gb = float(argv.pop(0))
+        elif flag in ('-n', '--name') and argv:
+            name = argv.pop(0)
+        elif flag == '--full':
+            full = True
+        elif flag == '--low':
+            full = False
+        elif flag == '--preview':
+            preview = True
+        elif flag == '--first':
+            first = True
+        elif flag == '--render':
+            render = True
+        else:
+            say(USAGE)
+            return 2
+    cmd = argv[1:]
+    if not cmd:
+        say(USAGE)
+        return 2
+    name = name or os.path.basename(cmd[0])
+    ram = ram_gb()
+    if not ram:
+        say('cannot read the RAM size')
+        return 2
+    for d in (JOBS, QUEUE):
+        os.makedirs(d, exist_ok=True)
+    preview = preview or 'preview' in name.lower()
+    rec = {'heavy_pid': ME, 'gb': gb, 'name': name, 'cwd': os.getcwd(), 'since': time.time(), 'cmd': ' '.join(cmd)[:200], 'full': full, 'preview': preview, 'first': first, 'render': bool(render) or is_render_cmd(cmd), 'disk_floor': disk_floor()}
+    run = cmd if full or not os.path.exists(TASKPOLICY) else [TASKPOLICY, '-c', 'utility'] + cmd
+    proc = None
+
+    def leave(signum, frame):
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                os.killpg(proc.pid, signal.SIGCONT)
+            except OSError:
+                pass
+        remove(JOBS, ME)
+        remove(QUEUE, ME)
+        sys.exit(128 + signum)
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, leave)
+    said, waited = (None, time.time())
+    while True:
+        with Lock():
+            why = admissible(ME, gb, ram, preview, name, rec['render'])
+            if why is None:
+                remove(QUEUE, ME)
+                proc = subprocess.Popen(run, start_new_session=True)
+                rec.update(pgid=proc.pid, start=time.time())
+                try:
+                    write(JOBS, rec)
+                except OSError as e:
+                    log('could not record running job "%s": %s' % (name, e))
+                break
+            if not os.path.exists('%s/%d' % (QUEUE, ME)):
+                try:
+                    write(QUEUE, rec)
+                except OSError as e:
+                    why = 'cannot write its queue entry (%s): still waiting' % e.strerror
+        if why != said:
+            say('waiting: ' + why)
+            log('waiting "%s" (%.0f GB): %s' % (name, gb, why))
+            said = why
+        time.sleep(WAIT_EVERY)
+    if time.time() - waited > 1:
+        say('starting after %.0f min of waiting' % ((time.time() - waited) / 60))
+    log('start "%s" (%.0f GB, %s) in %s: %s' % (name, gb, 'FULL POWER' if full else 'low priority', rec['cwd'], rec['cmd']))
+    marker, sized, killed_at, held = ('%s/%d.stop' % (JOBS, ME), 0.0, None, False)
+    while True:
+        try:
+            rc = proc.wait(timeout=POLL)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        m = main_job()
+        hold = bool(m) and (not is_main(name, m)) and main_active(m) and (not os.path.exists(marker))
+        b = battery()
+        if b and (not b[1]) and (b[0] < BATT_HOLD or (held and b[0] < BATT_RESUME)) and (not os.path.exists(marker)):
+            hold, m = (True, {'label': 'battery at %.0f %%' % b[0], 'match': ['battery']})
+        if hold != held:
+            try:
+                os.killpg(proc.pid, signal.SIGSTOP if hold else signal.SIGCONT)
+                held = hold
+                rec['held'] = m.get('label', '/'.join(m['match'])) if hold else ''
+                write(JOBS, rec)
+                why = rec['held'] if str(rec.get('held', '')).startswith('battery') else 'the main job "%s"' % rec['held']
+                log('%s "%s" %s' % ('paused' if hold else 'continued', name, 'for ' + why if hold else 'again'))
+            except OSError:
+                pass
+        if os.path.exists(marker):
+            killed_at = killed_at or time.time()
+            if time.time() - killed_at > 10:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            continue
+        r = reading()
+        if r and (r['level'] >= 4 or r['compressed'] >= DANGER_COMPRESSED):
+            safety_net(r)
+        if time.time() - sized >= SIZE_EVERY:
+            sized = time.time()
+            mb = sizes_mb([rec]).get(ME, 0)
+            if mb > JOB_MAX_GB * 1024:
+                with Lock():
+                    stop(rec, 'it grew to %.1f GB, over the %g GB per-job limit' % (mb / 1024, JOB_MAX_GB))
+    reason = None
+    if os.path.exists(marker):
+        reason = open(marker).read()
+    remove(JOBS, ME)
+    if reason:
+        say('stopped "%s": %s. Run it again later (heavy --status shows the Mac).' % (name, reason))
+        return STOPPED
+    log('end "%s" rc=%s after %.1f min' % (name, rc, (time.time() - rec['start']) / 60))
+    return rc if rc >= 0 else 128 - rc
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

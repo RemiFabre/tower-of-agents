@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""session-cost <claude session name | session id> [--until-first-answer]"""
+import glob, json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from server import PRICES, PROJECTS_DIR, SESSIONS_DIR, parse_ts
+W5, W1H, WOUT = (1.25, 2.0, 5.0)
+
+def price(model):
+    for prefix, base, rd in PRICES:
+        if model.startswith(prefix):
+            return (base, rd)
+    return None
+key = next((a for a in sys.argv[1:] if not a.startswith('--')), None) or sys.exit(__doc__)
+first_only = '--until-first-answer' in sys.argv
+sid = key
+for f in glob.glob(SESSIONS_DIR + '/*.json'):
+    d = json.load(open(f))
+    if key in (d.get('name'), d.get('sessionId')):
+        sid = d['sessionId']
+main = glob.glob('%s/*/%s.jsonl' % (PROJECTS_DIR, sid))
+if not main:
+    sys.exit('no transcript for ' + key)
+files = main + glob.glob('%s/**/*.jsonl' % main[0][:-6], recursive=True)
+cutoff = None
+if first_only:
+    for line in open(main[0], errors='ignore'):
+        if '"turn_duration"' in line:
+            cutoff = parse_ts(json.loads(line)['timestamp'])
+            break
+calls = {}
+for f in files:
+    for line in open(f, errors='ignore'):
+        if '"usage"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        m = d.get('message') or {}
+        u, mid, model = (m.get('usage'), m.get('id'), m.get('model', ''))
+        ts = parse_ts(d.get('timestamp', ''))
+        if d.get('type') != 'assistant' or not u or (not mid) or (not price(model)) or (not ts):
+            continue
+        if cutoff and ts > cutoff + 1:
+            continue
+        cc = u.get('cache_creation') or {}
+        cw = u.get('cache_creation_input_tokens', 0)
+        cw1h = cc.get('ephemeral_1h_input_tokens', 0)
+        rec = dict(model=model, sub=f != main[0], inp=u.get('input_tokens', 0), out=u.get('output_tokens', 0), cr=u.get('cache_read_input_tokens', 0), cw1h=cw1h, cw5=cc.get('ephemeral_5m_input_tokens', cw - cw1h) if cc else cw, ts=ts)
+        if mid not in calls or rec['out'] > calls[mid]['out']:
+            calls[mid] = rec
+tot = dict(fresh=0.0, store=0.0, reread=0.0, output=0.0)
+tok = dict(fresh=0, store=0, reread=0, output=0)
+for c in calls.values():
+    base, rd = price(c['model'])
+    for k, n, mult in (('fresh', c['inp'], 1), ('store', c['cw5'], W5), ('store', c['cw1h'], W1H), ('reread', c['cr'], rd), ('output', c['out'], WOUT)):
+        tot[k] += n * mult * base / 1000000.0
+        tok[k] += n
+last = max(calls.values(), key=lambda c: (not c['sub'], c['ts'])) if calls else None
+print('session %s  %s' % (sid, '(first turn only)' if cutoff else '(whole session so far)'))
+print('calls: %d (%d in sub-agents)   models: %s' % (len(calls), sum((c['sub'] for c in calls.values())), ', '.join(sorted({c['model'] for c in calls.values()}))))
+for k in tot:
+    print('  %-7s %9d tokens   $%.3f' % (k, tok[k], tot[k]))
+print('  TOTAL                      $%.3f' % sum(tot.values()))
+if last:
+    print('context after last main call: %dk' % ((last['inp'] + last['cr'] + last['cw5'] + last['cw1h']) // 1000))
